@@ -1,0 +1,12 @@
+# Python 运行缓存
+__pycache__/
+*.py[cod]
+
+# PyInstaller 打包中间产物（dist/ 里的 exe 是发布物，要保留）
+build/
+*.spec.bak
+
+# 本机临时文件
+*.log
+*.tmp
+.DS_Store
