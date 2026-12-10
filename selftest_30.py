@@ -19,8 +19,16 @@ def check(name, ok, extra=""):
         FAILS.append(name)
 
 
+def _raises(fn):
+    try:
+        fn()
+        return False
+    except Exception:
+        return True
+
+
 def main():
-    check("版本号 = 3.1", sa.APP_VER == "3.1", sa.APP_VER)
+    check("版本号 = 4.1", sa.APP_VER == "4.1", sa.APP_VER)
     check("标题不含 OTA", "OTA" not in sa.APP_TITLE, sa.APP_TITLE)
 
     tags = [r["tag"] for r in sa.DEFAULT_LOG_RULES]
@@ -31,6 +39,71 @@ def main():
     check("ZET6 关键字齐全",
           {"[APP]", "[RFID]", "[FP]", "[UART]", "[STAT]"} <=
           {r["pattern"] for r in sa.DEFAULT_LOG_RULES})
+
+    # ---- Modbus RTU 协议层（4.0）：不接板子也能验帧 ----
+    # 已知测试向量：01 03 00 00 00 02 的 CRC = 0x0BC4，帧里低字节在前 = C4 0B
+    known = bytes.fromhex("01 03 00 00 00 02")
+    crc = sa.crc16_modbus(known)
+    check("CRC16 标准向量", (crc & 0xFF, crc >> 8) == (0xC4, 0x0B),
+          "{:04X}".format(crc))
+
+    # 5 种功能码组帧：长度与关键字节都对得上
+    frames = {
+        1: sa.mb_build_request(1, 1, 0, 8),
+        5: sa.mb_build_request(5, 1, 0, 1, [1]),
+        3: sa.mb_build_request(3, 1, 0, 2),
+        6: sa.mb_build_request(6, 1, 0, 1, [100]),
+        16: sa.mb_build_request(16, 1, 0, 2, [100, 200]),
+    }
+    check("03 帧 = 8 字节", len(frames[3]) == 8)
+    check("03 帧内容", frames[3].hex() == "010300000002c40b",
+          frames[3].hex())
+    check("05 线圈开除值 0xFF00", frames[5][4:6] == b"\xff\x00",
+          frames[5].hex())
+    check("06 写值 100", frames[6][4:6] == b"\x00\x64", frames[6].hex())
+    check("16 帧字节数 = 4", frames[16][6] == 4, frames[16].hex())
+    for fc, fr in frames.items():
+        crc = sa.crc16_modbus(fr[:-2])
+        check("功能码 {} 帧 CRC 自洽".format(fc),
+              fr[-2] == (crc & 0xFF) and fr[-1] == (crc >> 8))
+    check("从站地址越界被拒",
+          _raises(lambda: sa.mb_build_request(3, 300, 0, 1)))
+    check("16 数值个数不符被拒",
+          _raises(lambda: sa.mb_build_request(16, 1, 0, 2, [1])))
+
+    # 拆响应：03 读两个寄存器 10 / 20
+    body = bytes.fromhex("01 03 04 00 0A 00 14")
+    crc = sa.crc16_modbus(body)
+    ok, txt, vals = sa.mb_parse_response(body + bytes((crc & 0xFF, crc >> 8)), 3, 2)
+    check("03 响应解析", ok and vals == [10, 20], "{} {}".format(txt, vals))
+    bad = bytearray(body + bytes((crc & 0xFF, crc >> 8)))
+    bad[-1] ^= 0xFF
+    ok, txt, _ = sa.mb_parse_response(bad, 3, 2)
+    check("CRC 错误被挡住", not ok and "CRC" in txt, txt)
+    exc = bytes.fromhex("01 83 02")
+    crc = sa.crc16_modbus(exc)
+    ok, txt, _ = sa.mb_parse_response(exc + bytes((crc & 0xFF, crc >> 8)), 3, 2)
+    check("异常帧翻成中文", not ok and "非法数据地址" in txt, txt)
+    check("期望响应长度 03×2 = 9", sa.mb_expected_len(3, 2) == 9)
+    check("期望响应长度 01×9 = 7", sa.mb_expected_len(1, 9) == 7)
+
+    # ---- 帧测试辅助（4.1）----
+    check("HEX 空格分隔", sa.ft_parse_hex("01 03 00 00") == bytes.fromhex("01030000"))
+    check("HEX 逗号分隔", sa.ft_parse_hex("01,03,00,00") == bytes.fromhex("01030000"))
+    check("HEX 中文逗号", sa.ft_parse_hex("01，03，00，00") == bytes.fromhex("01030000"))
+    check("HEX 连续串", sa.ft_parse_hex("01030000") == bytes.fromhex("01030000"))
+    check("HEX 空报文", sa.ft_parse_hex("  ") == b"")
+    check("HEX 奇数长度被拒", _raises(lambda: sa.ft_parse_hex("0103 0")))
+    check("HEX 非法字符被拒", _raises(lambda: sa.ft_parse_hex("ZZ 03")))
+    fr = bytes.fromhex("01 03 00 00 00 02 c4 0b")
+    a, b = sa.ft_split_frame(fr, 3)
+    check("拆帧前半", a == fr[:3], a.hex())
+    check("拆帧后半", b == fr[3:], b.hex())
+    check("拆帧位置 0 被拒", _raises(lambda: sa.ft_split_frame(fr, 0)))
+    check("拆帧位置越界被拒", _raises(lambda: sa.ft_split_frame(fr, len(fr))))
+    check("HEX 显示格式", sa.ft_hex(fr) == "01 03 00 00 00 02 C4 0B", sa.ft_hex(fr))
+    check("快速生成读帧=03帧",
+          sa.mb_build_request(3, 1, 0, 2) == fr)
 
     # 发送回显：文字优先，二进制才退回十六进制
     prev = [
@@ -65,7 +138,27 @@ def main():
     root.update_idletasks()
     check("取消后折叠", not managed(app.fw_col), app.fw_col.winfo_manager())
 
+    # Modbus 面板显隐（4.0）
+    check("Modbus 面板默认折叠",
+          app.mb_var.get() is False and not managed(app.mb_col),
+          app.mb_col.winfo_manager())
+    app.mb_var.set(True)
+    app._apply_modbus_visible(persist=False)
+    root.update_idletasks()
+    check("勾上后 Modbus 面板展开", managed(app.mb_col),
+          app.mb_col.winfo_manager())
+    app.mb_var.set(False)
+    app._apply_modbus_visible(persist=False)
+    root.update_idletasks()
+
     # 命令台显隐开关（界面显示开关移进设置窗口后新增）
+    # 4.1：双标签页
+    check("双标签页已建立", len(app.tabs.tabs()) == 2, str(app.tabs.tabs()))
+    check("串口页有接收区", hasattr(app, "ch_a") and hasattr(app, "ch_b"))
+    check("帧测试页控件齐全",
+          all(hasattr(app, x) for x in ("ft_msg", "ft_rx", "ft_target",
+                                        "ft_split", "ft_cut", "ft_mode")))
+
     check("命令台默认显示", app.cmd_var.get() is True and managed(app.cmd_bar),
           app.cmd_bar.winfo_manager())
     app.cmd_var.set(False)

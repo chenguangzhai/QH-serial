@@ -8,7 +8,7 @@
   "delay": "1",
   "auto_reset": true,
   "last_file": "",
-  "geometry": "1500x900",
+  "geometry": "1500x900+756+259",
   "show_ota": false,
   "log_rules": [
     {
@@ -75,7 +75,7 @@
       "bg": ""
     }
   ],
-  "dual_mode": false,
+  "dual_mode": true,
   "cmd_buttons": [
     {
       "label": "help",
@@ -132,5 +132,22 @@
   "scroll2": true,
   "send_target": 0,
   "txt_target": 0,
-  "show_cmd": false
+  "show_cmd": false,
+  "show_modbus": true,
+  "mb_slave": "1",
+  "mb_addr": "0",
+  "mb_qty": "1",
+  "mb_target": 0,
+  "mb_func": 2,
+  "ft_target": 0,
+  "ft_msg": "01 03 00 00 00 02 C4 0B",
+  "ft_slave": "1",
+  "ft_addr": "0",
+  "ft_qty": "2",
+  "ft_split": false,
+  "ft_cut": "4",
+  "ft_seggap": "5",
+  "ft_mode": "单次",
+  "ft_loops": "10",
+  "ft_loopgap": "200"
 }

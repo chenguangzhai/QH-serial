@@ -59,7 +59,7 @@ except ImportError:
 # ==============================================================================
 
 APP_TITLE = "QH串口助手"
-APP_VER = "3.1"
+APP_VER = "4.1"
 
 # 接收区可选的文本编码（HEX 是单独模式，不走解码器）
 # UTF-16 带 BOM 自动识别；UTF-16LE/BE 用于没有 BOM 的裸流。
@@ -256,6 +256,193 @@ def save_config(cfg):
             json.dump(cfg, f, ensure_ascii=False, indent=2)
     except Exception:
         pass
+
+
+# ==============================================================================
+# Modbus RTU 协议层（4.0 新增）
+#   纯函数，不碰界面、不碰串口 —— 自检可以单独喂字节验证，不必接板子。
+#   帧格式：从站地址(1) + 功能码(1) + 数据(n) + CRC16(2, 低字节在前)
+#   支持的 5 种功能码：
+#     01 读线圈 / 05 写单线圈 / 03 读保持寄存器 / 06 写单寄存器 / 16 写多寄存器
+# ==============================================================================
+
+MODBUS_FUNCS = {
+    1:  ("01 读线圈",          "read"),
+    5:  ("05 写单线圈",        "write"),
+    3:  ("03 读保持寄存器",    "read"),
+    6:  ("06 写单寄存器",      "write"),
+    16: ("16 写多寄存器",      "write"),
+}
+MODBUS_EXC = {
+    1: "非法功能码", 2: "非法数据地址", 3: "非法数据值",
+    4: "从站设备故障", 5: "确认", 6: "从站忙", 10: "通信路径不可用",
+}
+
+
+def crc16_modbus(data):
+    """Modbus RTU 的 CRC16（多项式 0xA001，初值 0xFFFF）。
+    就像给信封贴的封条：接收方重算一遍对不上，整帧作废。"""
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            if crc & 1:
+                crc = (crc >> 1) ^ 0xA001
+            else:
+                crc >>= 1
+    return crc & 0xFFFF
+
+
+def mb_build_request(func, slave, addr, qty, values=None):
+    """组装一帧 Modbus RTU 请求字节串。
+
+    func   功能码：1/5/3/6/16
+    slave  从站地址 1..247
+    addr   起始线圈/寄存器地址
+    qty    读数量，或写操作里的寄存器/线圈个数
+    values 写操作的数值列表（05 传 [0或1] 或 [0xFF00/0x0000]；
+            06 传 [值]；16 传多个寄存器值）
+    返回 bytes，末尾自动附 CRC（低字节在前）。
+    """
+    if func not in MODBUS_FUNCS:
+        raise ValueError("不支持的功能码: {}".format(func))
+    if not (1 <= slave <= 247):
+        raise ValueError("从站地址必须在 1~247 之间")
+    if not (0 <= addr <= 0xFFFF):
+        raise ValueError("起始地址必须在 0~65535 之间")
+
+    b = bytearray([slave & 0xFF, func & 0xFF])
+
+    if func == 1:                       # 读线圈：地址 + 数量
+        b += struct.pack(">HH", addr & 0xFFFF, qty & 0xFFFF)
+    elif func == 3:                     # 读保持寄存器：地址 + 数量
+        b += struct.pack(">HH", addr & 0xFFFF, qty & 0xFFFF)
+    elif func == 5:                     # 写单线圈：地址 + 0xFF00/0x0000
+        raw = int(values[0]) if values else 0
+        onoff = 0xFF00 if (raw == 1 or raw == 0xFF00) else 0x0000
+        b += struct.pack(">HH", addr & 0xFFFF, onoff)
+    elif func == 6:                     # 写单寄存器：地址 + 值
+        val = int(values[0]) if values else 0
+        b += struct.pack(">HH", addr & 0xFFFF, val & 0xFFFF)
+    elif func == 16:                    # 写多寄存器：地址 + 数量 + 字节数 + 数据
+        vals = [int(v) & 0xFFFF for v in (values or [])]
+        if len(vals) != qty:
+            raise ValueError("16 写多寄存器：数值个数({})要等于寄存器数量({})".format(
+                len(vals), qty))
+        b += struct.pack(">HHB", addr & 0xFFFF, qty & 0xFFFF, len(vals) * 2)
+        for v in vals:
+            b += struct.pack(">H", v)
+
+    crc = crc16_modbus(bytes(b))
+    b += bytes((crc & 0xFF, crc >> 8))
+    return bytes(b)
+
+
+def mb_expected_len(func, qty):
+    """期望的响应帧长度（字节）。异常帧统一是 5 字节。"""
+    if func == 1:                       # 地址+功能+字节数+ceil(qty/8)数据+CRC
+        return 5 + (qty + 7) // 8
+    if func == 3:                       # 地址+功能+字节数+2*qty数据+CRC
+        return 5 + 2 * qty
+    if func in (5, 6, 16):              # 回显类，固定 8 字节
+        return 8
+    return None
+
+
+def mb_parse_response(frame, func, qty=1):
+    """拆开一帧响应。返回 (ok, 说明文字, 数值列表)。
+
+    · 先校验 CRC，对不上直接判作废
+    · 异常帧（功能码最高位为 1）翻成看得懂的错误
+    · 读线圈返回 0/1 列表；读寄存器返回整数列表；写操作回显成功
+    """
+    frame = bytes(frame)
+    if len(frame) < 5:
+        return False, "响应只有 {} 字节，太短".format(len(frame)), []
+
+    got = frame[-2] | (frame[-1] << 8)
+    calc = crc16_modbus(frame[:-2])
+    if got != calc:
+        return False, "CRC 校验失败（收到 {:04X}，应为 {:04X}）".format(got, calc), []
+
+    slave, fcode = frame[0], frame[1]
+    if fcode & 0x80:                    # 异常响应
+        exc = frame[2] if len(frame) > 2 else 0
+        return False, "从站 {} 报错：{}（异常码 {:02X}）".format(
+            slave, MODBUS_EXC.get(exc, "未知"), exc), []
+
+    if fcode != func:
+        return False, "功能码不符：要 {:02X}，收到 {:02X}".format(func, fcode), []
+
+    if func == 1:                       # 读线圈：把每个字节拆成 8 个 0/1
+        nbyte = frame[2]
+        bits = []
+        for b in frame[3:3 + nbyte]:
+            for i in range(8):
+                bits.append((b >> i) & 1)
+        bits = bits[:qty]
+        return True, "线圈状态：{}".format(" ".join(str(x) for x in bits)), bits
+
+    if func == 3:                       # 读保持寄存器：两个字节拼一个 16 位数
+        nbyte = frame[2]
+        regs = [(frame[3 + 2 * i] << 8) | frame[4 + 2 * i]
+                for i in range(nbyte // 2)]
+        regs = regs[:qty]
+        return True, "寄存器值：{}".format(
+            " ".join(str(v) for v in regs)), regs
+
+    if func in (5, 6, 16):              # 写操作回显，说明写进去了
+        return True, "写入成功（从站 {} 已回显）".format(slave), []
+
+
+# ==============================================================================
+# 帧测试辅助（4.1 新增）：HEX 报文解析 + 拆帧，都是纯函数，自检可直接验
+# ==============================================================================
+
+def ft_parse_hex(text):
+    """把用户填的报文文本变成 bytes。
+
+    支持：空格 / 中英文逗号 / 换行分隔，也支持不带分隔符的连续串（两两成字节）。
+    例如 "01 03 00 00" == "01,03,0000" == "01030000"。
+    """
+    if text is None:
+        return b""
+    s = text.strip()
+    if not s:
+        return b""
+    # 统一分隔符：中英文逗号、分号、空白都当分隔
+    s = s.replace("，", " ").replace(",", " ").replace(";", "；").replace("；", " ")
+    parts = [p for p in s.split() if p]
+    if len(parts) == 1:
+        # 单个长串：按每 2 个字符切成一个字节
+        p = parts[0]
+        if len(p) % 2 != 0:
+            raise ValueError("报文长度必须是偶数（两个十六进制字符 = 一个字节）")
+        parts = [p[i:i + 2] for i in range(0, len(p), 2)]
+    out = bytearray()
+    for p in parts:
+        if len(p) != 2:
+            raise ValueError("字节段「{}」不是 2 位十六进制".format(p))
+        out.append(int(p, 16))
+    return bytes(out)
+
+
+def ft_split_frame(frame, split_at):
+    """把一帧按指定字节位置拆成两段，返回 (前半, 后半)。
+
+    split_at 必须是 1..len-1，否则没法拆（拆不出两段）。
+    """
+    n = len(frame)
+    if n < 2:
+        raise ValueError("帧至少要有 2 个字节才能拆两段")
+    if not (1 <= split_at <= n - 1):
+        raise ValueError("切分位置必须在 1 ~ {} 之间".format(n - 1))
+    return frame[:split_at], frame[split_at:]
+
+
+def ft_hex(frame, sep=" "):
+    """bytes → 显示用十六进制串。"""
+    return sep.join("{:02X}".format(b) for b in frame)
 
 
 # ==============================================================================
@@ -1446,6 +1633,8 @@ class SerialChannel(object):
         self.app.update_counts()
         self._feed_parser(data)         # 解析永远基于原始字节，与显示模式无关
         self._render(data)
+        self.app._mb_on_rx(self, data)  # Modbus 主站应答收集（4.0）
+        self.app.ft_append_rx(self, data)  # 帧测试页回包观察（4.1）
 
     # ==========================================================================
     # 渲染
@@ -1760,6 +1949,13 @@ class OtaSerialApp(object):
         # 勾选框移进「设置」窗口（2026-12-10 用户要求），勾选后点「确定」才生效。
         self.ota_var = tk.BooleanVar(value=bool(self.cfg.get("show_ota", False)))
         self.cmd_var = tk.BooleanVar(value=bool(self.cfg.get("show_cmd", True)))
+        self.mb_var = tk.BooleanVar(value=bool(self.cfg.get("show_modbus", False)))
+
+        # ---- Modbus 一问一答的等待状态（4.0 新增）----
+        # 点「执行」后挂上一条 pending；收到足够字节或超时就摘掉。
+        # 放在 app 层是因为按钮在 app、字节从各路 SerialChannel 进来。
+        self.mb_pending = None      # dict(func, qty, ch, buf, deadline, req)
+        self.mb_timeout = 1.5       # 秒，从站没回就报超时
 
         root.title("{}  v{}".format(APP_TITLE, APP_VER))
         root.geometry(self.cfg.get("geometry") or "1500x900")
@@ -1907,10 +2103,20 @@ class OtaSerialApp(object):
         self.root.rowconfigure(1, weight=1)
 
         self._build_topbar()      # row 0
-        self._build_middle()      # row 1  两个接收区 + 右侧固件发送
+        # 4.1：中间区改成 Notebook —— 第 1 页日常串口，第 2 页帧测试。
+        # 两页共用顶栏 / 命令台 / Modbus 条 / 发送栏，互不干扰。
+        self.tabs = ttk.Notebook(self.root)
+        self.tabs.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 6))
+        self.page_serial = ttk.Frame(self.tabs)
+        self.page_frame = ttk.Frame(self.tabs)
+        self.tabs.add(self.page_serial, text="串口 / Modbus")
+        self.tabs.add(self.page_frame, text="帧测试（拆包验证）")
+        self._build_middle()      # 在 page_serial 里：两个接收区 + 右侧固件发送
+        self._build_frametest()   # 在 page_frame 里：帧测试页（4.1 新增）
         self._build_cmdbar()      # row 2  命令台按钮（3.0 新增）
-        self._build_sendbar()     # row 3
-        self._build_statusbar()   # row 4
+        self._build_modbus()      # row 3  Modbus 面板（4.0 新增，默认折叠）
+        self._build_sendbar()     # row 4
+        self._build_statusbar()   # row 5
 
         # 按配置恢复「双串口 / 单串口」布局（不重复写盘）
         self._apply_dual_mode(persist=False)
@@ -1918,6 +2124,8 @@ class OtaSerialApp(object):
         self._apply_ota_visible(persist=False)
         # 按配置恢复「命令台」显隐（默认显示）
         self._apply_cmd_visible(persist=False)
+        # 按配置恢复「Modbus 面板」显隐（4.0 起默认折叠）
+        self._apply_modbus_visible(persist=False)
 
     # ---- 顶部：全局按钮 ----
     def _build_topbar(self):
@@ -1951,9 +2159,10 @@ class OtaSerialApp(object):
 
     # ---- 中部：左 A / 中 B / 右固件发送 ----
     def _build_middle(self):
-        mid = ttk.Frame(self.root)
+        # 4.1：原来直接挂在 root，现在放进「串口 / Modbus」标签页。
+        mid = ttk.Frame(self.page_serial)
         self.mid = mid
-        mid.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 6))
+        mid.pack(fill="both", expand=True)
         mid.columnconfigure(0, weight=1)
         mid.columnconfigure(1, weight=1)
         mid.rowconfigure(0, weight=1)
@@ -1971,6 +2180,299 @@ class OtaSerialApp(object):
         # 重新 grid() 就回到第 2 列，不需要重新排版。
         self.fw_col = right
         self._build_fw_card(right)
+
+    # ---- 帧测试页（4.1 新增）：拆两段 / 循环 / 回包观察 ----
+    def _build_frametest(self):
+        """独立标签页，专门验证板子串口接收的边界行为。
+
+        搬到本工具的是"靠谱的部分"：毫秒级字节/段间隔、整帧对照、循环发送、
+        报文编辑、回包日志。亚毫秒级的边界卡点 Python 做不到，没搬——
+        那部分仍用参考 exe 或板端定时器自测。
+        """
+        page = self.page_frame
+        page.columnconfigure(0, weight=1)
+        page.rowconfigure(1, weight=1)
+
+        # 顶部说明
+        head = tk.Frame(page, bg=C_BG)
+        head.grid(row=0, column=0, sticky="ew", pady=(4, 6))
+        tk.Label(head, text="帧间隔 / 拆包验证", bg=C_BG, fg=C_TEXT,
+                 font=(FONT_UI, 10, "bold")).pack(side="left")
+        tk.Label(head,
+                 text="把一帧拆两段、中间卡一段间隔发出去，看板子是当成一帧、两帧还是丢弃。"
+                      "字节/段间隔为毫秒级；亚毫秒边界请仍用板端定时器自测。",
+                 bg=C_BG, fg=C_SUB, font=(FONT_UI, 8)).pack(side="left", padx=(12, 0))
+
+        # 主体：左控制 / 右回包
+        body = ttk.Frame(page)
+        body.grid(row=1, column=0, sticky="nsew")
+        body.columnconfigure(1, weight=1)
+        body.rowconfigure(0, weight=1)
+
+        ctrl = tk.Frame(body, bg=C_PANEL, highlightbackground=C_BORDER,
+                        highlightthickness=1)
+        ctrl.grid(row=0, column=0, sticky="ns", padx=(0, 8))
+        self._ft_build_controls(ctrl)
+
+        # 回包区
+        log = tk.Frame(body, bg=C_PANEL, highlightbackground=C_BORDER,
+                       highlightthickness=1)
+        log.grid(row=0, column=1, sticky="nsew")
+        log.columnconfigure(0, weight=1)
+        log.rowconfigure(1, weight=1)
+        tk.Label(log, text="回包观察", bg=C_PANEL, fg=C_SUB,
+                 font=(FONT_UI, 9, "bold")).grid(row=0, column=0, sticky="w", padx=10, pady=(6, 3))
+        self.ft_rx = tk.Text(log, height=16, wrap="none", font=(FONT_MONO, 9),
+                             bg="#FBFCFE", fg=C_TEXT, relief="flat",
+                             borderwidth=0, padx=8, pady=6)
+        self.ft_rx.grid(row=1, column=0, sticky="nsew", padx=(8, 0), pady=(0, 4))
+        sb = ttk.Scrollbar(log, orient="vertical", command=self.ft_rx.yview)
+        sb.grid(row=1, column=1, sticky="ns")
+        self.ft_rx.configure(yscrollcommand=sb.set)
+        ftbar = tk.Frame(log, bg=C_PANEL)
+        ftbar.grid(row=2, column=0, sticky="ew", padx=8, pady=(0, 7))
+        ttk.Button(ftbar, text="清空回包", command=self.ft_clear_rx).pack(side="left")
+        ttk.Button(ftbar, text="另存回包日志",
+                   command=self.ft_save_log).pack(side="left", padx=(6, 0))
+        self.ft_count = tk.StringVar(value="回包 0 B")
+        tk.Label(ftbar, textvariable=self.ft_count, bg=C_PANEL, fg=C_SUB,
+                 font=(FONT_UI, 8)).pack(side="right")
+
+    def _ft_build_controls(self, parent):
+        """帧测试页左栏的所有输入控件。"""
+        # 发送到
+        r = 0
+        tk.Label(parent, text="发送到", bg=C_PANEL, fg=C_SUB,
+                 font=(FONT_UI, 8)).grid(row=r, column=0, sticky="w", padx=(10, 4), pady=(8, 3))
+        self.ft_target = ttk.Combobox(parent, width=9, state="readonly",
+                                      values=["串口 A", "串口 B"], font=(FONT_UI, 9))
+        self.ft_target.current(int(self.cfg.get("ft_target", 0)) % 2)
+        self.ft_target.grid(row=r, column=1, sticky="w", pady=(8, 3))
+
+        # 报文
+        r += 1
+        tk.Label(parent, text="报文（HEX）", bg=C_PANEL, fg=C_SUB,
+                 font=(FONT_UI, 8)).grid(row=r, column=0, sticky="nw", padx=(10, 4))
+        self.ft_msg = tk.Text(parent, height=5, width=30, wrap="char",
+                              font=(FONT_MONO, 9), bg="#FBFCFE", fg=C_TEXT,
+                              relief="flat", borderwidth=0, padx=6, pady=5)
+        self.ft_msg.grid(row=r, column=1, sticky="ew", pady=(0, 3))
+        self.ft_msg.insert("1.0", self.cfg.get("ft_msg", "01 03 00 00 00 02"))
+        tk.Label(parent, text="支持空格/逗号/连续串，自动补 CRC 见下",
+                 bg=C_PANEL, fg=C_SUB, font=(FONT_UI, 7)).grid(
+            row=r + 1, column=1, sticky="w")
+
+        # 快速生成 Modbus 读帧
+        r += 2
+        gen = ttk.LabelFrame(parent, text=" 快速生成读帧 ", padding=(6, 5))
+        gen.grid(row=r, column=0, columnspan=2, sticky="ew", padx=8, pady=(4, 6))
+        tk.Label(gen, text="从站", font=(FONT_UI, 8)).grid(row=0, column=0)
+        self.ft_slave = ttk.Entry(gen, width=4, font=(FONT_MONO, 9))
+        self.ft_slave.insert(0, str(self.cfg.get("ft_slave", 1)))
+        self.ft_slave.grid(row=0, column=1, padx=(2, 8))
+        tk.Label(gen, text="起始", font=(FONT_UI, 8)).grid(row=0, column=2)
+        self.ft_addr = ttk.Entry(gen, width=6, font=(FONT_MONO, 9))
+        self.ft_addr.insert(0, str(self.cfg.get("ft_addr", 0)))
+        self.ft_addr.grid(row=0, column=3, padx=(2, 8))
+        tk.Label(gen, text="数量", font=(FONT_UI, 8)).grid(row=0, column=4)
+        self.ft_qty = ttk.Entry(gen, width=4, font=(FONT_MONO, 9))
+        self.ft_qty.insert(0, str(self.cfg.get("ft_qty", 2)))
+        self.ft_qty.grid(row=0, column=5, padx=(2, 0))
+        ttk.Button(gen, text="生成 03 读帧", width=12,
+                   command=self.ft_gen_read).grid(row=1, column=0, columnspan=6, pady=(6, 0))
+
+        # 发送控制
+        r += 1
+        ctl = ttk.LabelFrame(parent, text=" 发送控制 ", padding=(6, 5))
+        ctl.grid(row=r, column=0, columnspan=2, sticky="ew", padx=8, pady=(0, 6))
+
+        self.ft_mode = ttk.Combobox(ctl, width=8, state="readonly",
+                                    values=["单次", "循环", "无限"],
+                                    font=(FONT_UI, 9))
+        self.ft_mode.set("单次")
+        self.ft_mode.grid(row=0, column=0, columnspan=2, sticky="w")
+        tk.Label(ctl, text="次数", font=(FONT_UI, 8)).grid(row=0, column=2, sticky="w", padx=(6, 0))
+        self.ft_loops = ttk.Entry(ctl, width=5, font=(FONT_MONO, 9))
+        self.ft_loops.insert(0, str(self.cfg.get("ft_loops", 10)))
+        self.ft_loops.grid(row=0, column=3, sticky="w")
+
+        tk.Label(ctl, text="循环间隔 ms", font=(FONT_UI, 8)).grid(row=1, column=0, sticky="w", pady=(5, 0))
+        self.ft_loopgap = ttk.Entry(ctl, width=7, font=(FONT_MONO, 9))
+        self.ft_loopgap.insert(0, str(self.cfg.get("ft_loopgap", 200)))
+        self.ft_loopgap.grid(row=1, column=1, sticky="w", pady=(5, 0))
+
+        # 拆两段
+        r += 1
+        split = ttk.LabelFrame(parent, text=" 拆两段发送 ", padding=(6, 5))
+        split.grid(row=r, column=0, columnspan=2, sticky="ew", padx=8, pady=(0, 6))
+        self.ft_split = tk.BooleanVar(value=bool(self.cfg.get("ft_split", False)))
+        make_check(split, "拆成两段", self.ft_split).grid(row=0, column=0, columnspan=2, sticky="w")
+        tk.Label(split, text="在第几个字节后切", font=(FONT_UI, 8)).grid(row=1, column=0, sticky="w")
+        self.ft_cut = ttk.Entry(split, width=5, font=(FONT_MONO, 9))
+        self.ft_cut.insert(0, str(self.cfg.get("ft_cut", 4)))
+        self.ft_cut.grid(row=1, column=1, sticky="w")
+        tk.Label(split, text="段间隔 ms", font=(FONT_UI, 8)).grid(row=2, column=0, sticky="w", pady=(5, 0))
+        self.ft_seggap = ttk.Entry(split, width=6, font=(FONT_MONO, 9))
+        self.ft_seggap.insert(0, str(self.cfg.get("ft_seggap", 5)))
+        self.ft_seggap.grid(row=2, column=1, sticky="w", pady=(5, 0))
+
+        # 按钮
+        r += 1
+        btns = tk.Frame(parent, bg=C_PANEL)
+        btns.grid(row=r, column=0, columnspan=2, sticky="ew", padx=8, pady=(2, 10))
+        ttk.Button(btns, text="整帧一次写入", command=self.ft_send_whole,
+                   width=12).pack(side="left")
+        ttk.Button(btns, text="按设置发送", style="Accent.TButton",
+                   command=self.ft_send).pack(side="left", padx=(6, 0))
+        ttk.Button(btns, text="停止", command=self.ft_stop,
+                   width=5).pack(side="left", padx=(6, 0))
+
+        # 状态
+        r += 1
+        self.ft_status = tk.StringVar(value="就绪")
+        tk.Label(parent, textvariable=self.ft_status, bg=C_PANEL, fg=C_SUB,
+                 font=(FONT_UI, 8), wraplength=250, justify="left").grid(
+            row=r, column=0, columnspan=2, sticky="w", padx=10, pady=(0, 10))
+
+        self.ft_running = False
+
+    def ft_gen_read(self):
+        """按填的从站/起始/数量生成 03 读帧，填进报文框。"""
+        try:
+            slave = int(self.ft_slave.get())
+            addr = int(self.ft_addr.get(), 0)
+            qty = int(self.ft_qty.get(), 0)
+            frame = mb_build_request(3, slave, addr, qty)
+        except (ValueError, TypeError) as e:
+            messagebox.showerror("参数不对", str(e))
+            return
+        self.ft_msg.delete("1.0", "end")
+        self.ft_msg.insert("1.0", ft_hex(frame))
+        self.ft_status.set("已生成读帧：{}".format(ft_hex(frame)))
+
+    def _ft_get_frame(self):
+        raw = self.ft_msg.get("1.0", "end-1c")
+        frame = ft_parse_hex(raw)
+        if not frame:
+            messagebox.showwarning("报文为空", "请先填 HEX 报文，或点「生成 03 读帧」。")
+            return None
+        return frame
+
+    def _ft_ch(self):
+        ch = self.channels[self.ft_target.current() % 2]
+        if not (ch.ser and ch.ser.is_open):
+            messagebox.showwarning("串口未打开",
+                                   "请先打开「串口 {}」。".format(ch.name))
+            return None
+        return ch
+
+    def ft_send_whole(self):
+        """整帧一次写入（对照用）：不分片、不延时。"""
+        frame = self._ft_get_frame()
+        if frame is None:
+            return
+        ch = self._ft_ch()
+        if ch is None:
+            return
+        if ch.send_bytes(frame):
+            self.ft_status.set("整帧一次写入 {} B：{}".format(len(frame), ft_hex(frame)))
+
+    def ft_send(self):
+        """按设置发送：单次或循环，可拆两段并卡段间隔。"""
+        frame = self._ft_get_frame()
+        if frame is None:
+            return
+        ch = self._ft_ch()
+        if ch is None:
+            return
+        if self.ft_running:
+            messagebox.showinfo("正在发送", "上一轮还没结束，请点「停止」。")
+            return
+
+        # 解析发送参数（直接读界面控件）
+        try:
+            split_mode = self.ft_split.get()
+            seg_gap = max(0, int(self.ft_seggap.get()))
+            split_at = int(self.ft_cut.get())
+            if not (1 <= split_at <= len(frame) - 1):
+                split_at = len(frame) // 2
+            mode = self.ft_mode.get()
+            loops = 0 if mode == "无限" else max(1, int(self.ft_loops.get()))
+            loop_gap = max(0, int(self.ft_loopgap.get()))
+        except (ValueError, TypeError) as e:
+            messagebox.showerror("参数不对", str(e))
+            return
+
+        self.ft_running = True
+        self.ft_sent = 0
+        threading.Thread(target=self._ft_worker,
+                         args=(ch, frame, split_mode, split_at, seg_gap,
+                               loops, loop_gap), daemon=True).start()
+        self.ft_status.set("发送中… 拆两段={} 段间隔={}ms 循环={}".format(
+            split_mode, seg_gap, "无限" if loops == 0 else loops))
+
+    def _ft_worker(self, ch, frame, split_mode, split_at, seg_gap, loops, loop_gap):
+        """后台发送线程：不阻塞界面。用 Event 控制停止。"""
+        n = 0
+        while self.ft_running and (loops == 0 or n < loops):
+            if split_mode and len(frame) >= 2:
+                a, b = ft_split_frame(frame, split_at)
+                if not ch.send_bytes(a):
+                    break
+                if seg_gap:
+                    time.sleep(seg_gap / 1000.0)
+                if not self.ft_running:
+                    break
+                if not ch.send_bytes(b):
+                    break
+            else:
+                if not ch.send_bytes(frame):
+                    break
+            n += 1
+            self.ft_sent = n
+            if loops == 0 or n < loops:
+                if loop_gap:
+                    time.sleep(loop_gap / 1000.0)
+        self.ft_running = False
+        self.tx_q.put(("sys", (ch, "--- 帧测试发送结束：共 {} 次 ---".format(n))))
+
+    def ft_stop(self):
+        self.ft_running = False
+        self.ft_status.set("已停止")
+
+    def ft_clear_rx(self):
+        self.ft_rx.delete("1.0", "end")
+        self.ft_rx_count = 0
+        self.ft_count.set("回包 0 B")
+
+    def ft_save_log(self):
+        txt = self.ft_rx.get("1.0", "end-1c")
+        if not txt.strip():
+            messagebox.showinfo("没有内容", "回包区还是空的。")
+            return
+        path = filedialog.asksaveasfilename(
+            title="保存帧测试回包日志", defaultextension=".txt",
+            filetypes=[("文本文件", "*.txt"), ("所有文件", "*.*")],
+            initialfile=time.strftime("frametest_%Y%m%d_%H%M%S.txt"))
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(txt)
+            messagebox.showinfo("已保存", path)
+        except Exception as e:
+            messagebox.showerror("保存失败", str(e))
+
+    def ft_append_rx(self, ch, data):
+        """把回包字节显示到帧测试页（主线程调用）。"""
+        if not hasattr(self, "ft_rx_count"):
+            self.ft_rx_count = 0
+        self.ft_rx_count += len(data)
+        ts = time.strftime("%H:%M:%S")
+        self.ft_rx.insert("end", "[{}][{}] {}\n".format(
+            ts, ch.name, ft_hex(data)))
+        self.ft_rx.see("end")
+        self.ft_count.set("回包 {} B".format(self.ft_rx_count))
 
     def _card(self, parent, title, row):
         """带标题的卡片外壳，返回内部 content frame"""
@@ -2108,10 +2610,158 @@ class OtaSerialApp(object):
                        command=lambda t=item["text"]: self.send_quick(t)
                        ).pack(side="left", padx=(0, 4))
 
+    # ---- Modbus 面板（4.0 新增）：主站一问一答 ----
+    def _build_modbus(self):
+        """一行紧凑的 Modbus 主站操作条。默认折叠，设置里勾选才显示。"""
+        bar = ttk.Frame(self.root)
+        bar.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 6))
+        self.mb_col = bar   # 存引用供 _apply_modbus_visible 显隐
+
+        outer = tk.Frame(bar, bg=C_PANEL, highlightbackground=C_BORDER,
+                         highlightthickness=1)
+        outer.pack(fill="x")
+
+        # 第一行：从站 / 功能码 / 起始地址 / 数量或值 / 发送到 / 执行
+        row1 = tk.Frame(outer, bg=C_PANEL)
+        row1.pack(fill="x", padx=10, pady=(7, 3))
+
+        tk.Label(row1, text="Modbus RTU", bg=C_PANEL, fg=C_OTA,
+                 font=(FONT_UI, 9, "bold")).pack(side="left", padx=(0, 10))
+
+        def field(label, width, default):
+            tk.Label(row1, text=label, bg=C_PANEL, fg=C_SUB,
+                     font=(FONT_UI, 8)).pack(side="left", padx=(0, 3))
+            v = tk.StringVar(value=str(default))
+            e = ttk.Entry(row1, textvariable=v, width=width, font=(FONT_MONO, 9))
+            e.pack(side="left", padx=(0, 10))
+            return v
+
+        self.mb_slave = field("从站", 3, self.cfg.get("mb_slave", 1))
+        self.mb_addr = field("起始", 5, self.cfg.get("mb_addr", 0))
+
+        tk.Label(row1, text="功能", bg=C_PANEL, fg=C_SUB,
+                 font=(FONT_UI, 8)).pack(side="left", padx=(0, 3))
+        self.mb_func = ttk.Combobox(
+            row1, width=16, state="readonly", font=(FONT_UI, 9),
+            values=[v[0] for v in MODBUS_FUNCS.values()])
+        self.mb_func.current(int(self.cfg.get("mb_func", 2)) % len(MODBUS_FUNCS))
+        self.mb_func.pack(side="left", padx=(0, 10))
+
+        self.mb_qty = field("数量/值", 14, self.cfg.get("mb_qty", "1"))
+
+        tk.Label(row1, text="到", bg=C_PANEL, fg=C_SUB,
+                 font=(FONT_UI, 8)).pack(side="left", padx=(0, 3))
+        self.mb_target = ttk.Combobox(row1, width=7, state="readonly",
+                                      values=["串口 A", "串口 B"],
+                                      font=(FONT_UI, 9))
+        self.mb_target.current(int(self.cfg.get("mb_target", 0)) % 2)
+        self.mb_target.pack(side="left", padx=(0, 10))
+
+        ttk.Button(row1, text="执行", style="Accent.TButton",
+                   command=self.mb_execute).pack(side="left")
+        ttk.Button(row1, text="停止", width=5,
+                   command=self.mb_cancel).pack(side="left", padx=(5, 0))
+
+        # 第二行：结果回显（解析后的值 / 错误原因）
+        row2 = tk.Frame(outer, bg=C_PANEL)
+        row2.pack(fill="x", padx=10, pady=(0, 7))
+        tk.Label(row2, text="结果", bg=C_PANEL, fg=C_SUB,
+                 font=(FONT_UI, 8)).pack(side="left", padx=(0, 6))
+        self.mb_result = tk.StringVar(value="就绪：填好参数点「执行」")
+        tk.Label(row2, textvariable=self.mb_result, bg=C_PANEL, fg=C_TEXT,
+                 font=(FONT_MONO, 9), anchor="w").pack(side="left", fill="x")
+        tk.Label(row2,
+                 text="读线圈=数量；写线圈填 0/1；写单寄存器填值；"
+                      "写多寄存器填多个值（空格隔开）",
+                 bg=C_PANEL, fg=C_SUB, font=(FONT_UI, 7)).pack(side="right")
+
+        # 功能码下拉按当前项切换提示
+        self.mb_func.bind("<<ComboboxSelected>>", lambda e: self._mb_hint())
+
+    def _mb_hint(self):
+        """选中功能码后，把「数量/值」那一栏的语义提示到结果行。"""
+        func = list(MODBUS_FUNCS)[self.mb_func.current()]
+        hints = {1: "读线圈：填读取数量（位）", 5: "写单线圈：填 1 或 0",
+                 3: "读保持寄存器：填读取个数", 6: "写单寄存器：填数值",
+                 16: "写多寄存器：填多个数值，空格隔开，个数=数量"}
+        self.mb_result.set(hints.get(func, "就绪"))
+
+    def mb_execute(self):
+        """组一帧请求发出去，挂上 pending 等回包。"""
+        if self.mb_pending is not None:
+            messagebox.showinfo("正在等待", "上一条 Modbus 请求还没回，请先「停止」或等超时。")
+            return
+
+        ch = self.channels[self.mb_target.current() % 2]
+        if not (ch.ser and ch.ser.is_open):
+            messagebox.showwarning("串口未打开",
+                                   "请先打开「串口 {}」。".format(ch.name))
+            return
+
+        func = list(MODBUS_FUNCS)[self.mb_func.current()]
+        try:
+            slave = int(self.mb_slave.get())
+            addr = int(self.mb_addr.get(), 0)   # 支持 0x 开头
+            raw = self.mb_qty.get().strip()
+            if func == 16:
+                vals = [int(x, 0) for x in raw.replace(",", " ").split()]
+                qty = len(vals)
+            elif func in (5, 6):
+                vals = [int(raw, 0)]
+                qty = 1
+            else:
+                qty = int(raw, 0)
+                vals = None
+            req = mb_build_request(func, slave, addr, qty, vals)
+        except (ValueError, TypeError) as e:
+            messagebox.showerror("参数不对", str(e))
+            return
+
+        if not ch.send_bytes(req):
+            return
+
+        self.mb_pending = {
+            "func": func, "qty": qty, "ch": ch, "buf": b"",
+            "deadline": time.time() + self.mb_timeout, "req": req,
+        }
+        ch._sys_line(">>> Modbus {} 帧 ({} B)：{}".format(
+            MODBUS_FUNCS[func][0], len(req),
+            " ".join("{:02X}".format(b) for b in req)))
+        self.mb_result.set("已发送，等待从站 {} 应答…".format(slave))
+
+    def mb_cancel(self):
+        if self.mb_pending is not None:
+            self.mb_pending = None
+            self.mb_result.set("已停止等待")
+
+    def _mb_on_rx(self, ch, data):
+        """接收链路回调：把字节喂给 pending 的应答收集器。"""
+        p = self.mb_pending
+        if p is None or p["ch"] is not ch:
+            return
+        p["buf"] += data
+        want = mb_expected_len(p["func"], p["qty"])
+        # 正常帧凑够长度才解析；异常帧固定 5 字节，凑够也能提前判
+        is_exc = len(p["buf"]) >= 5 and (p["buf"][1] & 0x80)
+        if (want and len(p["buf"]) >= want) or is_exc:
+            frame = p["buf"][:want] if want and not is_exc else p["buf"][:5]
+            ok, txt, _ = mb_parse_response(frame, p["func"], p["qty"])
+            self.mb_result.set(("OK  " if ok else "ERR ") + txt)
+            self.mb_pending = None
+
+    def _mb_check_timeout(self):
+        """放进主轮询里：从站一直不回就报超时，别让面板卡在「等待」。"""
+        p = self.mb_pending
+        if p is not None and time.time() > p["deadline"]:
+            got = len(p["buf"])
+            self.mb_pending = None
+            self.mb_result.set("ERR 等待应答超时（{} 秒内只收到 {} B）".format(
+                self.mb_timeout, got))
+
     # ---- 底部：发送区（一个，选口发送）----
     def _build_sendbar(self):
         wrap = ttk.Frame(self.root)
-        wrap.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 6))
+        wrap.grid(row=4, column=0, sticky="ew", padx=12, pady=(0, 6))
         wrap.columnconfigure(0, weight=1)
 
         box = tk.Frame(wrap, bg=C_PANEL, highlightbackground=C_BORDER,
@@ -2157,7 +2807,7 @@ class OtaSerialApp(object):
     # ---- 最底：状态栏 ----
     def _build_statusbar(self):
         bar = tk.Frame(self.root, bg="#E9EDF2", height=24)
-        bar.grid(row=4, column=0, sticky="ew")
+        bar.grid(row=5, column=0, sticky="ew")
         bar.grid_propagate(False)
 
         self.var_conn = tk.StringVar(value="串口 A: 未连接   |   串口 B: 未连接")
@@ -2251,6 +2901,22 @@ class OtaSerialApp(object):
         if persist:
             cfg = load_config()
             cfg["show_cmd"] = show
+            save_config(cfg)
+
+    def _apply_modbus_visible(self, persist=False):
+        """按「Modbus 面板」勾选显示或折叠那一整行（4.0 新增）。
+
+        只动可见性，不碰 pending 状态：折叠时正在等的应答照样能收到解析。
+        """
+        show = self.mb_var.get()
+        if show:
+            self.mb_col.grid()
+        else:
+            self.mb_col.grid_remove()
+
+        if persist:
+            cfg = load_config()
+            cfg["show_modbus"] = show
             save_config(cfg)
 
     # ==========================================================================
@@ -2415,10 +3081,13 @@ class OtaSerialApp(object):
         disp.pack(fill="x", padx=14, pady=(4, 8))
         pend_ota = tk.BooleanVar(value=self.ota_var.get())
         pend_cmd = tk.BooleanVar(value=self.cmd_var.get())
+        pend_mb = tk.BooleanVar(value=self.mb_var.get())
         make_check(disp, "显示 OTA 面板（固件发送 / SWD 复位卡片）",
                    pend_ota, bg=C_PANEL).pack(anchor="w", pady=(0, 3))
         make_check(disp, "显示命令台（顶部一排快捷命令按钮）",
-                   pend_cmd, bg=C_PANEL).pack(anchor="w")
+                   pend_cmd, bg=C_PANEL).pack(anchor="w", pady=(0, 3))
+        make_check(disp, "显示 Modbus 面板（主站一问一答，4.0 新增）",
+                   pend_mb, bg=C_PANEL).pack(anchor="w")
 
         # 命令按钮编辑入口：打开独立对话框增删改按钮（3.0 新增）
         tk.Button(disp, text="编辑命令按钮…", font=(FONT_UI, 8),
@@ -2624,6 +3293,10 @@ class OtaSerialApp(object):
                 self.cmd_var.set(pend_cmd.get())
                 self._apply_cmd_visible(persist=False)
                 changed.append("命令台" + ("已显示" if pend_cmd.get() else "已隐藏"))
+            if self.mb_var.get() != pend_mb.get():
+                self.mb_var.set(pend_mb.get())
+                self._apply_modbus_visible(persist=False)
+                changed.append("Modbus 面板" + ("已展开" if pend_mb.get() else "已折叠"))
 
             self.log_rules = [dict(r) for r in pending]
             for ch in self.channels:
@@ -2632,6 +3305,7 @@ class OtaSerialApp(object):
             self.cfg["log_rules"] = [dict(r) for r in pending]
             self.cfg["show_ota"] = pend_ota.get()
             self.cfg["show_cmd"] = pend_cmd.get()
+            self.cfg["show_modbus"] = pend_mb.get()
             save_config(self.cfg)
             self._sys_line_all("--- 设置已更新：{} ---".format(
                 "、".join(changed) if changed else "颜色规则"))
@@ -3157,6 +3831,7 @@ class OtaSerialApp(object):
         except queue.Empty:
             pass
 
+        self._mb_check_timeout()        # Modbus 等待应答超时（4.0）
         self.root.after(30, self._poll)
 
     # ==========================================================================
@@ -3186,6 +3861,25 @@ class OtaSerialApp(object):
             "dual_mode": self.dual_var.get(),
             "show_ota": self.ota_var.get(),
             "show_cmd": self.cmd_var.get(),
+            "show_modbus": self.mb_var.get(),
+            # Modbus 面板参数：下次打开不用重填
+            "mb_slave": self.mb_slave.get(),
+            "mb_addr": self.mb_addr.get(),
+            "mb_qty": self.mb_qty.get(),
+            "mb_target": self.mb_target.current(),
+            "mb_func": self.mb_func.current(),
+            # 帧测试参数（4.1）
+            "ft_target": self.ft_target.current(),
+            "ft_msg": self.ft_msg.get("1.0", "end-1c"),
+            "ft_slave": self.ft_slave.get(),
+            "ft_addr": self.ft_addr.get(),
+            "ft_qty": self.ft_qty.get(),
+            "ft_split": self.ft_split.get(),
+            "ft_cut": self.ft_cut.get(),
+            "ft_seggap": self.ft_seggap.get(),
+            "ft_mode": self.ft_mode.get(),
+            "ft_loops": self.ft_loops.get(),
+            "ft_loopgap": self.ft_loopgap.get(),
             "geometry": self.root.geometry(),
         })
         save_config(cfg)
