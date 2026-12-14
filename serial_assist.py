@@ -2792,12 +2792,22 @@ class OtaSerialApp(object):
         for c in range(COL):
             body.columnconfigure(c, weight=1, uniform="pal")
 
+        # 尺寸直接用固定值：Tk 的 reqheight 在窗口还没 map 时算不准（会卡在 715，
+        # 最后一排按钮被裁）。27 条 3 列铺开约需 1040x860，够用且可手动调。
+        need_w = min(1040, self.root.winfo_screenwidth() - 120)
+        need_h = min(860, self.root.winfo_screenheight() - 120)
+
         geo = self.cfg.get("palette_geometry")
-        if isinstance(geo, str) and geo:
-            win.geometry(geo)          # 上次关窗时的位置/大小
-        else:
-            win.geometry("+{}+{}".format(self.root.winfo_x() + 260,
-                                         self.root.winfo_y() + 120))
+        pos = ""
+        if isinstance(geo, str):
+            m = re.match(r"([+-]\d+[+-]\d+)$", geo)
+            if m:
+                pos = m.group(1)       # 上次关窗时的位置（只存位置，不存大小）
+        if not pos:
+            pos = "+{}+{}".format(self.root.winfo_x() + 260,
+                                  self.root.winfo_y() + 120)
+        win.geometry("{}x{}{}".format(need_w, need_h, pos))
+
         win.protocol("WM_DELETE_WINDOW", self._close_cmd_palette)
 
     def _close_cmd_palette(self):
