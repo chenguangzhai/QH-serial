@@ -103,6 +103,13 @@
       "bg": ""
     },
     {
+      "tag": "touch",
+      "name": "[TOUCH] 触摸",
+      "pattern": "[TOUCH]",
+      "fg": "#C2410C",
+      "bg": ""
+    },
+    {
       "tag": "can",
       "name": "[CAN] 总线",
       "pattern": "[CAN]",
@@ -395,6 +402,16 @@
           "label": "lcd test",
           "text": "lcd test",
           "help": "屏三色块"
+        },
+        {
+          "label": "touch",
+          "text": "touch",
+          "help": "读触摸状态 x/y"
+        },
+        {
+          "label": "touch raw",
+          "text": "touch raw",
+          "help": "读触摸物理 AD"
         },
         {
           "label": "can",

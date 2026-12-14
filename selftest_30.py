@@ -32,7 +32,7 @@ def main():
     check("标题不含 OTA", "OTA" not in sa.APP_TITLE, sa.APP_TITLE)
 
     tags = [r["tag"] for r in sa.DEFAULT_LOG_RULES]
-    check("默认规则条数", len(tags) == 28, str(len(tags)))
+    check("默认规则条数", len(tags) == 29, str(len(tags)))
     check("tag 不重复", len(set(tags)) == len(tags), str(tags))
     check("sys tag 仍在（代码硬引用）", "sys" in tags, str(tags))
     check("出错规则排第一", sa.DEFAULT_LOG_RULES[0]["tag"] == "bad")
@@ -207,7 +207,7 @@ def main():
           all(it.get("label") and it.get("text") and "help" in it
               for g in app.cmd_palette for it in g["items"]))
     check("命令面板覆盖关键命令",
-          {"link", "sensor", "relay 0 1"} <=
+          {"link", "sensor", "relay 0 1", "touch"} <=
           {it["text"] for g in app.cmd_palette for it in g["items"]})
     # 输出到哪个串口跟随底部发送框的「发送到」下拉
     check("命令台跟随发送框选口",
