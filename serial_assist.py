@@ -82,16 +82,21 @@ BAUD_LIST = ["9600", "19200", "38400", "57600", "115200",
 # 真正生效的是 assist_config.json 的 cmd_buttons —— 用户改那边不用重打包。
 # 字段：label 按钮文字；text 发出去的内容（代码自动补 \r\n，这里别写）。
 DEFAULT_CMD_BUTTONS = [
-    {"label": "help",   "text": "help"},
-    {"label": "stat",   "text": "stat"},
-    {"label": "fp",     "text": "fp"},
-    {"label": "fp set 7", "text": "fp set 7"},
-    {"label": "rfid",   "text": "rfid"},
-    {"label": "knob",   "text": "knob"},
-    {"label": "fan 50", "text": "fan 50"},
-    {"label": "fan 0",  "text": "fan 0"},
-    {"label": "beep",   "text": "beep"},
-    {"label": "led 1",  "text": "led 1"},
+    {"label": "help",       "text": "help"},
+    {"label": "stat",       "text": "stat"},
+    {"label": "role",       "text": "role"},
+    {"label": "sensor",     "text": "sensor"},
+    {"label": "adc",        "text": "adc"},
+    {"label": "link",       "text": "link"},
+    {"label": "lora",       "text": "lora"},
+    {"label": "cell",       "text": "cell"},
+    {"label": "relay 0 1",  "text": "relay 0 1"},
+    {"label": "relay 0 0",  "text": "relay 0 0"},
+    {"label": "motor home", "text": "motor home"},
+    {"label": "pwm 50",     "text": "pwm 50"},
+    {"label": "beep",       "text": "beep"},
+    {"label": "rfid",       "text": "rfid"},
+    {"label": "selftest",   "text": "selftest"},
 ]
 
 # 配色（浅色系，长时间看不刺眼）
@@ -128,31 +133,69 @@ FONT_MONO = "Consolas"
 # 旧的 [boot]/[ota]/[rst] 那套没有丢 —— 它还在 Tools/2.0/assist_config.json 里，
 # 要做 OTA 时把那份 json 拷过来即可，规则表换了工程就等于换了一张卡。
 DEFAULT_LOG_RULES = [
-    # 出错必须先判：一行里既有 [RFID] 又有 timeout 时，要红底不要青字。
-    # "card removed" 是正常事件（拿开卡），故意不放进这里，免得天天一片红。
-    {"tag": "bad",  "name": "FAIL / ERROR / 超时",
-     "pattern": "FAIL|ERROR|error|timeout|TIMEOUT",
-     "fg": C_BAD,  "bg": "#FDECEA"},
-    # 节点间帧协议（$D 数据 / $E 事件 / $P 回应）单独一种颜色，
-    # 否则每 2 秒一帧混在模块日志里很难扫。
-    {"tag": "frame", "name": "帧 $D/$E/$P", "pattern": "$D,|$E,|$P,",
-     "fg": "#0F766E", "bg": ""},
-    {"tag": "app",  "name": "[APP]",        "pattern": "[APP]",
-     "fg": C_BOOT, "bg": ""},
-    {"tag": "rfid", "name": "[RFID]",       "pattern": "[RFID]",
-     "fg": C_OTA,  "bg": ""},
-    {"tag": "fp",   "name": "[FP]",         "pattern": "[FP]",
-     "fg": C_WARN, "bg": ""},
-    {"tag": "uart", "name": "[UART]",       "pattern": "[UART]",
-     "fg": C_ACCENT, "bg": ""},
-    {"tag": "stat", "name": "[STAT]",       "pattern": "[STAT]",
+    # 出错先判：一行里既有 [TX] 又有 not ready 时要红底，不要青字。
+    {"tag": "bad",   "name": "失败/超时/未就绪",
+     "pattern": "FAIL|ERROR|error|timeout|TIMEOUT|not ready|ready=no|drop|NAK|failed|no_chip|非法|失败",
+     "fg": C_BAD, "bg": "#FDECEA"},
+    # 正向信号紧跟其后：ready=yes / PASS / OK。
+    # 注意这里写 ready=yes 而不是 ready —— 旧版只写 ready，会把 "ready=no"
+    # 和 "not ready" 一起染绿，现场会误判成"已就绪"。
+    {"tag": "good",  "name": "PASS / ready=yes / OK",
+     "pattern": "PASS|ready=yes| ok|OK|saved|loaded",
+     "fg": C_OK, "bg": ""},
+    # 链路（2026-12-14 新增）：link 命令输出与上报出口
+    {"tag": "link",  "name": "[LINK] 链路",   "pattern": "[LINK]",
+     "fg": "#7C3AED", "bg": ""},
+    {"tag": "tx",    "name": "[TX] 上行",     "pattern": "[TX]",
+     "fg": "#0E7490", "bg": ""},
+    {"tag": "cli",   "name": "[CLI] 命令",    "pattern": "[CLI]",
      "fg": "#475569", "bg": ""},
-    {"tag": "good", "name": "ok / OK / ready / saved",
-     "pattern": " ok|OK|ready|saved|loaded",
-     "fg": C_OK,   "bg": ""},
-    # sys 默认不参与文本匹配：工具提示行和 HEX 行直接挂这个 tag。
-    {"tag": "sys",  "name": "系统提示",     "pattern": "",
-     "fg": C_SUB,  "bg": ""},
+    {"tag": "role",  "name": "[ROLE] 角色",   "pattern": "[ROLE]",
+     "fg": "#B45309", "bg": ""},
+    {"tag": "app",   "name": "[APP]",        "pattern": "[APP]",
+     "fg": C_BOOT, "bg": ""},
+    {"tag": "adc",   "name": "[ADC] 采集",    "pattern": "[ADC]",
+     "fg": "#0891B2", "bg": ""},
+    {"tag": "key",   "name": "[KEY] 按键",    "pattern": "[KEY]",
+     "fg": "#6D28D9", "bg": ""},
+    {"tag": "mb",    "name": "[MB] Modbus",   "pattern": "[MB]",
+     "fg": "#0F766E", "bg": ""},
+    {"tag": "flash", "name": "[FLASH] W25Q16", "pattern": "[FLASH]",
+     "fg": "#C2410C", "bg": ""},
+    {"tag": "rtc",   "name": "[RTC] 时钟",    "pattern": "[RTC]",
+     "fg": "#6D28D9", "bg": ""},
+    {"tag": "lcd",   "name": "[LCD] 屏",      "pattern": "[LCD]",
+     "fg": "#DB2777", "bg": ""},
+    {"tag": "can",   "name": "[CAN] 总线",    "pattern": "[CAN]",
+     "fg": "#0891B2", "bg": ""},
+    {"tag": "i2c",   "name": "[I2C]/[I2C2]",  "pattern": "[I2C",
+     "fg": "#4F46E5", "bg": ""},
+    {"tag": "motor", "name": "[MOTOR] 电机",  "pattern": "[MOTOR]",
+     "fg": "#D97706", "bg": ""},
+    {"tag": "lora",  "name": "[LORA] LoRa",    "pattern": "[LORA]",
+     "fg": "#0F766E", "bg": ""},
+    {"tag": "wifi",  "name": "[WIFI] WiFi",    "pattern": "[WIFI]",
+     "fg": C_ACCENT, "bg": ""},
+    {"tag": "ble",   "name": "[BLE] 蓝牙",     "pattern": "[BLE]",
+     "fg": C_BOOT, "bg": ""},
+    {"tag": "zb",    "name": "[ZIGBEE] ZigBee", "pattern": "[ZIGBEE]|[ZB]",
+     "fg": "#0D9488", "bg": ""},
+    {"tag": "nb",    "name": "[NB] NB-IoT",    "pattern": "[NB]",
+     "fg": "#9333EA", "bg": ""},
+    {"tag": "cell",  "name": "[CELL] 4G/MQTT", "pattern": "[CELL]",
+     "fg": "#0369A1", "bg": ""},
+    {"tag": "rfid",  "name": "[RFID]",        "pattern": "[RFID]",
+     "fg": C_OTA, "bg": ""},
+    {"tag": "uart",  "name": "[UART]",        "pattern": "[UART]",
+     "fg": C_ACCENT, "bg": ""},
+    {"tag": "stat",  "name": "[STAT]",        "pattern": "[STAT]",
+     "fg": "#475569", "bg": ""},
+    {"tag": "self",  "name": "自检输出",       "pattern": "[Json_SelfTest]",
+     "fg": "#475569", "bg": ""},
+    {"tag": "frame", "name": "帧 $D/$E/$P",   "pattern": "$D,|$E,|$P,",
+     "fg": "#0F766E", "bg": ""},
+    {"tag": "sys",   "name": "系统提示",      "pattern": "",
+     "fg": C_SUB, "bg": ""},
 ]
 HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
@@ -181,6 +224,89 @@ def load_cmd_buttons(cfg):
         if out:
             return out
     return [dict(b) for b in DEFAULT_CMD_BUTTONS]
+
+
+# ============================================================================
+# 命令面板（2026-12-14 新增）
+#
+# 命令台那一行宽度有限，最多摆十几个按钮。所以给一个「全部命令」入口：
+# 点开弹窗，所有命令按组排列，点一下直接发（复用 send_quick，同一套发送逻辑）。
+# 面板内容同样由 assist_config.json 的 cmd_palette 驱动，换工程只换 json。
+# ============================================================================
+
+DEFAULT_CMD_PALETTE = [
+    {"group": "看状态", "items": [
+        {"label": "help",   "text": "help",   "help": "列出全部命令"},
+        {"label": "stat",   "text": "stat",   "help": "总览：角色/链路/模块"},
+        {"label": "role",   "text": "role",   "help": "角色与各模块状态"},
+        {"label": "sensor", "text": "sensor", "help": "温湿度/光照/烟雾/继电器"},
+        {"label": "adc",    "text": "adc",    "help": "三路 ADC 原始值/毫伏"},
+        {"label": "json",   "text": "json",   "help": "组一条报文看格式"},
+    ]},
+    {"group": "执行", "items": [
+        {"label": "relay 0 1",  "text": "relay 0 1",    "help": "继电器 COM0 吸合"},
+        {"label": "relay 0 0",  "text": "relay 0 0",    "help": "继电器 COM0 断开"},
+        {"label": "relay mask", "text": "relay mask 15", "help": "四路全吸合"},
+        {"label": "motor home", "text": "motor home",   "help": "电机机械回零"},
+        {"label": "motor stop", "text": "motor stop",   "help": "电机急停"},
+        {"label": "pwm 50",     "text": "pwm 50",       "help": "调光灯 50%"},
+        {"label": "pwm 100",    "text": "pwm 100",      "help": "调光灯最亮"},
+        {"label": "beep",       "text": "beep",         "help": "蜂鸣两声"},
+        {"label": "led 1",      "text": "led 1",        "help": "翻转 LED1"},
+    ]},
+    {"group": "链路", "items": [
+        {"label": "link", "text": "link", "help": "看当前链路（编译期宏决定）"},
+        {"label": "lora", "text": "lora", "help": "LoRa 状态 / INFO"},
+        {"label": "cell", "text": "cell", "help": "4G/MQTT 状态"},
+        {"label": "mqtt", "text": "mqtt", "help": "同 cell（官方命令名）"},
+    ]},
+    {"group": "调试（硬件）", "items": [
+        {"label": "flash info", "text": "flash info", "help": "W25Q16 JEDEC"},
+        {"label": "rtc",        "text": "rtc",        "help": "读 RTC 时间"},
+        {"label": "lcd test",   "text": "lcd test",   "help": "屏三色块"},
+        {"label": "can",        "text": "can",        "help": "CAN 状态"},
+        {"label": "i2c",        "text": "i2c",        "help": "I2C2 扫描"},
+        {"label": "rfid",       "text": "rfid",       "help": "读卡 UID"},
+        {"label": "rfidread",   "text": "rfidread",   "help": "认证读一块"},
+    ]},
+    {"group": "自检", "items": [
+        {"label": "selftest", "text": "selftest", "help": "跑当前角色全部自检"},
+    ]},
+]
+
+
+def default_cmd_palette():
+    """返回默认命令面板的深拷贝（组和条目都是新对象）。"""
+    return [{"group": g["group"], "items": [dict(i) for i in g["items"]]}
+            for g in DEFAULT_CMD_PALETTE]
+
+
+def load_cmd_palette(cfg):
+    """从配置读命令面板；结构坏了就回退默认，绝不让 Tk 拿到非法结构。"""
+    raw = cfg.get("cmd_palette")
+    if not isinstance(raw, list):
+        return default_cmd_palette()
+
+    out = []
+    for g in raw:
+        if not isinstance(g, dict):
+            continue
+        group = str(g.get("group") or "").strip()
+        items = g.get("items")
+        if not group or not isinstance(items, list):
+            continue
+        good = []
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            label = str(it.get("label") or "").strip()
+            text = str(it.get("text") or "").strip()
+            if label and text:
+                good.append({"label": label, "text": text,
+                             "help": str(it.get("help") or "")})
+        if good:
+            out.append({"group": group, "items": good})
+    return out if out else default_cmd_palette()
 
 
 def load_log_rules(cfg):
@@ -1945,6 +2071,10 @@ class OtaSerialApp(object):
         # 命令台按钮：同样从配置读，坏项在 load_cmd_buttons 里就挡掉了
         self.cmd_buttons = load_cmd_buttons(self.cfg)
 
+        # 命令面板（2026-12-14）：分组命令表 + 弹窗单例
+        self.cmd_palette = load_cmd_palette(self.cfg)
+        self.palette_win = None
+
         # 界面显示开关：OTA 面板 / 命令台。状态变量放这里统一初始化，
         # 勾选框移进「设置」窗口（2026-12-10 用户要求），勾选后点「确定」才生效。
         self.ota_var = tk.BooleanVar(value=bool(self.cfg.get("show_ota", False)))
@@ -2609,6 +2739,84 @@ class OtaSerialApp(object):
                        width=max(5, min(14, w)),
                        command=lambda t=item["text"]: self.send_quick(t)
                        ).pack(side="left", padx=(0, 4))
+
+        # 末尾固定一个入口（2026-12-14）：摆不下的命令全在弹窗里，点一下就能发。
+        n = sum(len(g["items"]) for g in self.cmd_palette)
+        ttk.Button(self.cmd_btns_frame, text="全部命令 ({})".format(n),
+                   width=13, style="Accent.TButton",
+                   command=self._open_cmd_palette
+                   ).pack(side="left", padx=(10, 4))
+
+    # ---- 命令面板（2026-12-14）：一个入口 + 弹窗，放全部命令 ----
+    def _open_cmd_palette(self):
+        """弹出命令面板：所有命令按组排列，点一下直接发送。
+
+        单例：已经开着就提到最前，不重复开。点按钮不关窗，方便连续发。
+        """
+        if self.palette_win is not None and self.palette_win.winfo_exists():
+            self.palette_win.deiconify()
+            self.palette_win.lift()
+            self.palette_win.focus_set()
+            return
+
+        win = tk.Toplevel(self.root)
+        self.palette_win = win
+        win.title("命令面板 — 点一下发送")
+        win.configure(bg=C_BG)
+        win.transient(self.root)
+        win.minsize(560, 420)
+
+        tk.Label(win, anchor="w", bg=C_BG, fg=C_SUB, font=(FONT_UI, 9),
+                 text="点按钮直接发到「发送到」选中的串口；"
+                      "窗口可拖动，关掉后从命令台的「全部命令」再打开"
+                 ).pack(fill="x", padx=14, pady=(12, 8))
+
+        body = tk.Frame(win, bg=C_BG)
+        body.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+
+        COL = 3          # 3 列铺开，高度压到 500 上下，1366×768 也放得下
+        for i, group in enumerate(self.cmd_palette):
+            box = tk.LabelFrame(body, text=group["group"], bg=C_BG, fg=C_TEXT,
+                                font=(FONT_UI, 9, "bold"), padx=10, pady=8)
+            box.grid(row=i // COL, column=i % COL, sticky="nsew", padx=6, pady=6)
+            for it in group["items"]:
+                line = tk.Frame(box, bg=C_BG)
+                line.pack(fill="x", pady=2)
+                ttk.Button(line, text=it["label"], width=13,
+                           command=lambda t=it["text"]: self.send_quick(t)
+                           ).pack(side="left")
+                tk.Label(line, text=it.get("help", ""), anchor="w",
+                         bg=C_BG, fg=C_SUB, font=(FONT_UI, 8)
+                         ).pack(side="left", padx=(8, 0), fill="x", expand=True)
+
+        for c in range(COL):
+            body.columnconfigure(c, weight=1, uniform="pal")
+
+        geo = self.cfg.get("palette_geometry")
+        if isinstance(geo, str) and geo:
+            win.geometry(geo)          # 上次关窗时的位置/大小
+        else:
+            win.geometry("+{}+{}".format(self.root.winfo_x() + 260,
+                                         self.root.winfo_y() + 120))
+        win.protocol("WM_DELETE_WINDOW", self._close_cmd_palette)
+
+    def _close_cmd_palette(self):
+        """关面板：记住窗口位置，下次原样打开。"""
+        win = self.palette_win
+        self.palette_win = None
+        if win is None or not win.winfo_exists():
+            return
+        try:
+            cfg = load_config()
+            # 只记位置，不记大小：面板大小由内容（列数/条目数）决定，
+            # 记住旧尺寸会在以后改布局时把窗口卡在不合适的宽高上。
+            m = re.search(r"([+-]\d+[+-]\d+)\s*$", win.geometry())
+            if m:
+                cfg["palette_geometry"] = m.group(1)
+            save_config(cfg)
+        except Exception:
+            pass                       # 存不上也不影响关窗
+        win.destroy()
 
     # ---- Modbus 面板（4.0 新增）：主站一问一答 ----
     def _build_modbus(self):

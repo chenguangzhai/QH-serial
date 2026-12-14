@@ -13,58 +13,191 @@
   "log_rules": [
     {
       "tag": "bad",
-      "name": "FAIL / ERROR / 超时",
-      "pattern": "FAIL|ERROR|error|timeout|TIMEOUT",
+      "name": "失败/超时/未就绪",
+      "pattern": "FAIL|ERROR|error|timeout|TIMEOUT|not ready|ready=no|drop|NAK|failed|no_chip|非法|失败",
       "fg": "#D93025",
       "bg": "#FDECEA"
     },
     {
-      "tag": "frame",
-      "name": "帧 $D/$E/$P",
-      "pattern": "$D,|$E,|$P,",
-      "fg": "#0F766E",
+      "tag": "good",
+      "name": "PASS / ready=yes / OK",
+      "pattern": "PASS|ready=yes| ok|OK|saved|loaded",
+      "fg": "#0F9D58",
+      "bg": ""
+    },
+    {
+      "tag": "link",
+      "name": "[LINK] 链路",
+      "pattern": "[LINK]",
+      "fg": "#7C3AED",
+      "bg": ""
+    },
+    {
+      "tag": "tx",
+      "name": "[TX] 上行",
+      "pattern": "[TX]",
+      "fg": "#0E7490",
+      "bg": ""
+    },
+    {
+      "tag": "cli",
+      "name": "[CLI] 命令",
+      "pattern": "[CLI]",
+      "fg": "#475569",
+      "bg": ""
+    },
+    {
+      "tag": "role",
+      "name": "[ROLE] 角色",
+      "pattern": "[ROLE]",
+      "fg": "#B45309",
       "bg": ""
     },
     {
       "tag": "app",
-      "name": "[APP]",
+      "name": "[APP] 启动",
       "pattern": "[APP]",
       "fg": "#7C3AED",
       "bg": ""
     },
     {
+      "tag": "adc",
+      "name": "[ADC] 采集",
+      "pattern": "[ADC]",
+      "fg": "#0891B2",
+      "bg": ""
+    },
+    {
+      "tag": "key",
+      "name": "[KEY] 按键",
+      "pattern": "[KEY]",
+      "fg": "#6D28D9",
+      "bg": ""
+    },
+    {
+      "tag": "mb",
+      "name": "[MB] Modbus",
+      "pattern": "[MB]",
+      "fg": "#0F766E",
+      "bg": ""
+    },
+    {
+      "tag": "flash",
+      "name": "[FLASH] W25Q16",
+      "pattern": "[FLASH]",
+      "fg": "#C2410C",
+      "bg": ""
+    },
+    {
+      "tag": "rtc",
+      "name": "[RTC] 时钟",
+      "pattern": "[RTC]",
+      "fg": "#6D28D9",
+      "bg": ""
+    },
+    {
+      "tag": "lcd",
+      "name": "[LCD] 屏",
+      "pattern": "[LCD]",
+      "fg": "#DB2777",
+      "bg": ""
+    },
+    {
+      "tag": "can",
+      "name": "[CAN] 总线",
+      "pattern": "[CAN]",
+      "fg": "#0891B2",
+      "bg": ""
+    },
+    {
+      "tag": "i2c",
+      "name": "[I2C]/[I2C2]",
+      "pattern": "[I2C",
+      "fg": "#4F46E5",
+      "bg": ""
+    },
+    {
+      "tag": "motor",
+      "name": "[MOTOR] 电机",
+      "pattern": "[MOTOR]",
+      "fg": "#D97706",
+      "bg": ""
+    },
+    {
+      "tag": "lora",
+      "name": "[LORA] LoRa",
+      "pattern": "[LORA]",
+      "fg": "#0F766E",
+      "bg": ""
+    },
+    {
+      "tag": "wifi",
+      "name": "[WIFI] WiFi",
+      "pattern": "[WIFI]",
+      "fg": "#2563EB",
+      "bg": ""
+    },
+    {
+      "tag": "ble",
+      "name": "[BLE] 蓝牙",
+      "pattern": "[BLE]",
+      "fg": "#7C3AED",
+      "bg": ""
+    },
+    {
+      "tag": "zb",
+      "name": "[ZIGBEE] ZigBee",
+      "pattern": "[ZIGBEE]|[ZB]",
+      "fg": "#0D9488",
+      "bg": ""
+    },
+    {
+      "tag": "nb",
+      "name": "[NB] NB-IoT",
+      "pattern": "[NB]",
+      "fg": "#9333EA",
+      "bg": ""
+    },
+    {
+      "tag": "cell",
+      "name": "[CELL] 4G/MQTT",
+      "pattern": "[CELL]",
+      "fg": "#0369A1",
+      "bg": ""
+    },
+    {
       "tag": "rfid",
-      "name": "[RFID]",
+      "name": "[RFID] 读卡",
       "pattern": "[RFID]",
       "fg": "#0E7490",
       "bg": ""
     },
     {
-      "tag": "fp",
-      "name": "[FP]",
-      "pattern": "[FP]",
-      "fg": "#C77700",
-      "bg": ""
-    },
-    {
       "tag": "uart",
-      "name": "[UART]",
+      "name": "[UART] 串口",
       "pattern": "[UART]",
       "fg": "#2563EB",
       "bg": ""
     },
     {
       "tag": "stat",
-      "name": "[STAT]",
+      "name": "[STAT] 体检",
       "pattern": "[STAT]",
       "fg": "#475569",
       "bg": ""
     },
     {
-      "tag": "good",
-      "name": "ok / OK / ready / saved",
-      "pattern": " ok|OK|ready|saved|loaded",
-      "fg": "#0F9D58",
+      "tag": "self",
+      "name": "自检输出",
+      "pattern": "[Json_SelfTest]",
+      "fg": "#475569",
+      "bg": ""
+    },
+    {
+      "tag": "frame",
+      "name": "帧 $D/$E/$P",
+      "pattern": "$D,|$E,|$P,",
+      "fg": "#0F766E",
       "bg": ""
     },
     {
@@ -75,50 +208,34 @@
       "bg": ""
     }
   ],
-  "dual_mode": true,
+  "dual_mode": false,
   "cmd_buttons": [
-    {
-      "label": "help",
-      "text": "help"
-    },
     {
       "label": "stat",
       "text": "stat"
     },
     {
-      "label": "fp",
-      "text": "fp"
+      "label": "sensor",
+      "text": "sensor"
     },
     {
-      "label": "fp set 7",
-      "text": "fp set 7"
+      "label": "link",
+      "text": "link"
     },
     {
-      "label": "rfid",
-      "text": "rfid"
+      "label": "relay 0 1",
+      "text": "relay 0 1"
     },
     {
-      "label": "knob",
-      "text": "knob"
+      "label": "relay 0 0",
+      "text": "relay 0 0"
     },
     {
-      "label": "fan 50",
-      "text": "fan 50"
-    },
-    {
-      "label": "fan 0",
-      "text": "fan 0"
-    },
-    {
-      "label": "beep",
-      "text": "beep"
-    },
-    {
-      "label": "led 1",
-      "text": "led 1"
+      "label": "selftest",
+      "text": "selftest"
     }
   ],
-  "ocd_serial1": "YOUR_SERIAL_HERE",
+  "ocd_serial1": "3e5441d77b0dad97",
   "ocd_serial2": "YOUR_SERIAL_HERE",
   "port1": "COM13  蓝牙链接上的标准串行 (COM13)",
   "baud1": "115200",
@@ -132,8 +249,8 @@
   "scroll2": true,
   "send_target": 0,
   "txt_target": 0,
-  "show_cmd": false,
-  "show_modbus": true,
+  "show_cmd": true,
+  "show_modbus": false,
   "mb_slave": "1",
   "mb_addr": "0",
   "mb_qty": "1",
@@ -149,5 +266,167 @@
   "ft_seggap": "5",
   "ft_mode": "单次",
   "ft_loops": "10",
-  "ft_loopgap": "200"
+  "ft_loopgap": "200",
+  "cmd_palette": [
+    {
+      "group": "看状态",
+      "items": [
+        {
+          "label": "help",
+          "text": "help",
+          "help": "列出全部命令"
+        },
+        {
+          "label": "stat",
+          "text": "stat",
+          "help": "总览：角色/链路/模块"
+        },
+        {
+          "label": "role",
+          "text": "role",
+          "help": "角色与各模块状态"
+        },
+        {
+          "label": "sensor",
+          "text": "sensor",
+          "help": "温湿度/光照/烟雾/继电器"
+        },
+        {
+          "label": "adc",
+          "text": "adc",
+          "help": "三路 ADC 原始值/毫伏"
+        },
+        {
+          "label": "json",
+          "text": "json",
+          "help": "组一条报文看格式"
+        }
+      ]
+    },
+    {
+      "group": "执行",
+      "items": [
+        {
+          "label": "relay 0 1",
+          "text": "relay 0 1",
+          "help": "继电器 COM0 吸合"
+        },
+        {
+          "label": "relay 0 0",
+          "text": "relay 0 0",
+          "help": "继电器 COM0 断开"
+        },
+        {
+          "label": "relay mask",
+          "text": "relay mask 15",
+          "help": "四路全吸合"
+        },
+        {
+          "label": "motor home",
+          "text": "motor home",
+          "help": "电机机械回零"
+        },
+        {
+          "label": "motor stop",
+          "text": "motor stop",
+          "help": "电机急停"
+        },
+        {
+          "label": "pwm 50",
+          "text": "pwm 50",
+          "help": "调光灯 50%"
+        },
+        {
+          "label": "pwm 100",
+          "text": "pwm 100",
+          "help": "调光灯最亮"
+        },
+        {
+          "label": "beep",
+          "text": "beep",
+          "help": "蜂鸣两声"
+        },
+        {
+          "label": "led 1",
+          "text": "led 1",
+          "help": "翻转 LED1"
+        }
+      ]
+    },
+    {
+      "group": "链路",
+      "items": [
+        {
+          "label": "link",
+          "text": "link",
+          "help": "看当前链路（编译期宏决定）"
+        },
+        {
+          "label": "lora",
+          "text": "lora",
+          "help": "LoRa 状态 / INFO"
+        },
+        {
+          "label": "cell",
+          "text": "cell",
+          "help": "4G/MQTT 状态"
+        },
+        {
+          "label": "mqtt",
+          "text": "mqtt",
+          "help": "同 cell（官方命令名）"
+        }
+      ]
+    },
+    {
+      "group": "调试（硬件）",
+      "items": [
+        {
+          "label": "flash info",
+          "text": "flash info",
+          "help": "W25Q16 JEDEC"
+        },
+        {
+          "label": "rtc",
+          "text": "rtc",
+          "help": "读 RTC 时间"
+        },
+        {
+          "label": "lcd test",
+          "text": "lcd test",
+          "help": "屏三色块"
+        },
+        {
+          "label": "can",
+          "text": "can",
+          "help": "CAN 状态"
+        },
+        {
+          "label": "i2c",
+          "text": "i2c",
+          "help": "I2C2 扫描"
+        },
+        {
+          "label": "rfid",
+          "text": "rfid",
+          "help": "读卡 UID"
+        },
+        {
+          "label": "rfidread",
+          "text": "rfidread",
+          "help": "认证读一块"
+        }
+      ]
+    },
+    {
+      "group": "自检",
+      "items": [
+        {
+          "label": "selftest",
+          "text": "selftest",
+          "help": "跑当前角色全部自检"
+        }
+      ]
+    }
+  ]
 }

@@ -32,12 +32,12 @@ def main():
     check("标题不含 OTA", "OTA" not in sa.APP_TITLE, sa.APP_TITLE)
 
     tags = [r["tag"] for r in sa.DEFAULT_LOG_RULES]
-    check("默认规则 9 条", len(tags) == 9, str(tags))
+    check("默认规则条数", len(tags) == 28, str(len(tags)))
     check("tag 不重复", len(set(tags)) == len(tags), str(tags))
     check("sys tag 仍在（代码硬引用）", "sys" in tags, str(tags))
     check("出错规则排第一", sa.DEFAULT_LOG_RULES[0]["tag"] == "bad")
-    check("ZET6 关键字齐全",
-          {"[APP]", "[RFID]", "[FP]", "[UART]", "[STAT]"} <=
+    check("当前固件关键字齐全",
+          {"[CLI]", "[LINK]", "[TX]", "[ROLE]", "[APP]"} <=
           {r["pattern"] for r in sa.DEFAULT_LOG_RULES})
 
     # ---- Modbus RTU 协议层（4.0）：不接板子也能验帧 ----
@@ -196,8 +196,19 @@ def main():
     app._fill_cmd_buttons()
     root.update_idletasks()
     after = len(app.cmd_btns_frame.winfo_children())
-    check("改命令表后按钮重建", after == 2 and before != after,
+    # 2026-12-14：命令表后面固定追加一个「全部命令」入口，所以是 2+1=3
+    check("改命令表后按钮重建", after == 3 and before != after,
           "before={} after={}".format(before, after))
+
+    # 命令面板（2026-12-14）：分组非空、每条字段齐全、覆盖关键命令
+    check("命令面板已加载", len(app.cmd_palette) >= 1, str(len(app.cmd_palette)))
+    check("命令面板每组非空", all(g["items"] for g in app.cmd_palette))
+    check("命令面板条目字段齐全",
+          all(it.get("label") and it.get("text") and "help" in it
+              for g in app.cmd_palette for it in g["items"]))
+    check("命令面板覆盖关键命令",
+          {"link", "sensor", "relay 0 1"} <=
+          {it["text"] for g in app.cmd_palette for it in g["items"]})
     # 输出到哪个串口跟随底部发送框的「发送到」下拉
     check("命令台跟随发送框选口",
           app.txt_target.current() in (0, 1) and len(app.channels) == 2)
@@ -215,8 +226,8 @@ def main():
         ("[UART] debug(USART2)=115200 lora(USART1)=9600", "uart"),
         ("[RFID] rc522 ready, version=0x18", "rfid"),
         ("[RFID] UID=90 91 5C 25 type=0400", "rfid"),
-        ("[FP] saved id=2", "fp"),
-        ("[FP] loaded id=2", "fp"),
+        ("[LINK] effective: usart2=none usart3=zigbee uart4=4g", "link"),
+        ("[TX] lora \"{\"Temp\":\"25.2\"}\"", "tx"),
         ("[STAT] heap=... rx=12", "stat"),
         ("$D,1,7,42,26.83,45.12,176209,1606,3", "frame"),
         ("$P,43", "frame"),

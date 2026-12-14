@@ -3,6 +3,15 @@
 一个给 STM32 开发用的**串口调试工具**，可以替代 SSCOM。用 Python + tkinter 写的，
 源码和打包好的 exe 都在仓库里，双击 `dist/QH串口助手.exe` 就能用，不用装 Python。
 
+## 下载 exe（免安装，双击即用）
+
+- **最新版（4.1）直接下载**：[QH串口助手.exe](https://raw.githubusercontent.com/chenguangzhai/QH-serial/master/dist/QH%E4%B8%B2%E5%8F%A3%E5%8A%A9%E6%89%8B.exe)
+
+  Windows 64 位，约 10 MB，不用装 Python。下载后如果浏览器或杀毒软件拦截，选「保留 / 允许」即可
+  （用 PyInstaller 打包，没有数字签名，会被误报，源码就在这个仓库里可自行核对）。
+
+- **想看源文件 / 其他版本**：进 [dist 目录](https://github.com/chenguangzhai/QH-serial/tree/master/dist) 或 [仓库首页](https://github.com/chenguangzhai/QH-serial)。
+
 ## 这个工具能干什么（大白话）
 
 把它想成一块"会翻译的串口观察窗"——板子通过 USB 串口发出来的字节流，它接住、按颜色分类、
