@@ -28,7 +28,7 @@ def _raises(fn):
 
 
 def main():
-    check("版本号 = 4.1", sa.APP_VER == "4.1", sa.APP_VER)
+    check("版本号 = 4.2", sa.APP_VER == "4.2", sa.APP_VER)
     check("标题不含 OTA", "OTA" not in sa.APP_TITLE, sa.APP_TITLE)
 
     tags = [r["tag"] for r in sa.DEFAULT_LOG_RULES]
@@ -158,6 +158,26 @@ def main():
     check("帧测试页控件齐全",
           all(hasattr(app, x) for x in ("ft_msg", "ft_rx", "ft_target",
                                         "ft_split", "ft_cut", "ft_mode")))
+    # 2026-12-17：帧测试页默认隐藏，设置里勾选后才显示；切换时不能卡在被隐藏的页
+    orig_ft_tab = app.ft_tab_var.get()
+    app.tabs.select(app.page_frame)
+    app.ft_tab_var.set(False)
+    app._apply_ft_visible(persist=False)
+    root.update_idletasks()
+    check("取消勾选后帧测试页隐藏",
+          str(app.tabs.tab(app.page_frame, "state")) == "hidden",
+          str(app.tabs.tab(app.page_frame, "state")))
+    check("隐藏当前帧测试页后回到串口页", app.tabs.index("current") == 0,
+          str(app.tabs.index("current")))
+    app.ft_tab_var.set(True)
+    app._apply_ft_visible(persist=False)
+    root.update_idletasks()
+    check("勾选后帧测试页显示",
+          str(app.tabs.tab(app.page_frame, "state")) == "normal",
+          str(app.tabs.tab(app.page_frame, "state")))
+    app.ft_tab_var.set(orig_ft_tab)
+    app._apply_ft_visible(persist=False)
+    root.update_idletasks()
 
     check("命令台默认显示", app.cmd_var.get() is True and managed(app.cmd_bar),
           app.cmd_bar.winfo_manager())
@@ -238,6 +258,27 @@ def main():
     for line, want in samples:
         got = app.classify(line)
         check("着色调度 " + line[:22], got == want, "want={} got={}".format(want, got))
+
+    # 2026-12-17：一行分多块到达时，旧 role tag 不能让前半行保持橙色。
+    # 第一块还没有 "SMOKE"（含 OK），命中 role；第二块含 SMOKE 后整行应改为 good。
+    app.ch_a.timestamp.set(False)
+    app.ch_a.clear_rx()
+    app.ch_a._render(b'[ROLE] GATEWAY tx [{"id":"Temp","value":"17.3"},{"id":"Hum"')
+    root.update_idletasks()
+    first_tags = app.ch_a.rx.tag_names("1.0")
+    check("分块首包命中 role", "role" in first_tags, str(first_tags))
+    app.ch_a._render(b'":"56.7"},{"id":"SMOKE","value":"10000"}]\r\n')
+    root.update_idletasks()
+    first_tags = app.ch_a.rx.tag_names("1.0")
+    smoke_pos = app.ch_a.rx.search("SMOKE", "1.0", "2.0")
+    smoke_tags = app.ch_a.rx.tag_names(smoke_pos) if smoke_pos else ()
+    check("续包后整行只保留 good",
+          "good" in first_tags and "role" not in first_tags and
+          "good" in smoke_tags and "role" not in smoke_tags,
+          "start={} smoke={}".format(first_tags, smoke_tags))
+    names = list(app.ch_a.rx.tag_names())
+    check("good 的 Tk 优先级高于 role",
+          names.index("good") > names.index("role"), str(names))
 
     root.destroy()
     print("-" * 40)

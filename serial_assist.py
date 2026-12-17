@@ -59,7 +59,7 @@ except ImportError:
 # ==============================================================================
 
 APP_TITLE = "QH串口助手"
-APP_VER = "4.1"
+APP_VER = "4.2"
 
 # 接收区可选的文本编码（HEX 是单独模式，不走解码器）
 # UTF-16 带 BOM 自动识别；UTF-16LE/BE 用于没有 BOM 的裸流。
@@ -1802,15 +1802,9 @@ class SerialChannel(object):
         self._insert(text)
         end_line = int(self.rx.index("end-1c").split(".")[0])
 
-        # 逐行着色
+        # 逐行着色；同一行可能分多次到达，必须清掉旧 tag 后按完整行重判
         for ln in range(start_line, end_line + 1):
-            try:
-                line = self.rx.get("{}.0".format(ln), "{}.end".format(ln))
-            except tk.TclError:
-                continue
-            tag = self.app.classify(line)
-            if tag:
-                self.rx.tag_add(tag, "{}.0".format(ln), "{}.end".format(ln))
+            self._recolor_line(ln)
 
     def _flush_hex(self):
         if not self.hex_buf:
@@ -1882,6 +1876,10 @@ class SerialChannel(object):
             if r["bg"]:
                 opts["background"] = r["bg"]
             self.rx.tag_configure(r["tag"], **opts)
+        # Tk 默认后创建的 tag 优先级更高，与规则表“上面的先命中”相反；
+        # 倒序 raise 后，规则表越靠前，Tk 的覆盖优先级越高。
+        for r in reversed(self.app.log_rules):
+            self.rx.tag_raise(r["tag"])
         self.rx.tag_raise("sel")
 
     def _clear_all_log_tags(self):
@@ -1897,19 +1895,25 @@ class SerialChannel(object):
         self._clear_all_log_tags()
         total = int(self.rx.index("end-1c").split(".")[0])
         for ln in range(1, total + 1):
-            a, b = "{}.0".format(ln), "{}.end".format(ln)
-            try:
-                line = self.rx.get(a, b)
-            except tk.TclError:
-                continue
-            if not line:
-                continue
-            if line.startswith("--- ") or line.startswith(">>> "):
-                self.rx.tag_add("sys", a, b)
-                continue
-            tag = self.app.classify(line)
-            if tag and tag != "sys":
-                self.rx.tag_add(tag, a, b)
+            self._recolor_line(ln)
+
+    def _recolor_line(self, ln):
+        """清掉某行旧日志 tag，再按当前完整行归类（分块续传不能叠旧颜色）。"""
+        a, b = "{}.0".format(ln), "{}.end".format(ln)
+        try:
+            line = self.rx.get(a, b)
+        except tk.TclError:
+            return
+        for r in self.app.log_rules:
+            self.rx.tag_remove(r["tag"], a, b)
+        if not line:
+            return
+        if line.startswith("--- ") or line.startswith(">>> "):
+            self.rx.tag_add("sys", a, b)
+            return
+        tag = self.app.classify(line)
+        if tag and tag != "sys":
+            self.rx.tag_add(tag, a, b)
 
     def on_disp_mode_change(self):
         self._reset_decoder()
@@ -2084,6 +2088,7 @@ class OtaSerialApp(object):
         self.ota_var = tk.BooleanVar(value=bool(self.cfg.get("show_ota", False)))
         self.cmd_var = tk.BooleanVar(value=bool(self.cfg.get("show_cmd", True)))
         self.mb_var = tk.BooleanVar(value=bool(self.cfg.get("show_modbus", False)))
+        self.ft_tab_var = tk.BooleanVar(value=bool(self.cfg.get("show_ft", False)))
 
         # ---- Modbus 一问一答的等待状态（4.0 新增）----
         # 点「执行」后挂上一条 pending；收到足够字节或超时就摘掉。
@@ -2260,6 +2265,8 @@ class OtaSerialApp(object):
         self._apply_cmd_visible(persist=False)
         # 按配置恢复「Modbus 面板」显隐（4.0 起默认折叠）
         self._apply_modbus_visible(persist=False)
+        # 按配置恢复「帧测试」标签页显隐（默认隐藏，设置里勾选才显示）
+        self._apply_ft_visible(persist=False)
 
     # ---- 顶部：全局按钮 ----
     def _build_topbar(self):
@@ -3141,6 +3148,24 @@ class OtaSerialApp(object):
             cfg["show_modbus"] = show
             save_config(cfg)
 
+    def _apply_ft_visible(self, persist=False):
+        """按「帧测试」勾选显示或隐藏整个帧测试标签页。
+
+        默认隐藏；控件仍保留，勾上后立即恢复，测试参数和正在运行的线程不受影响。
+        """
+        show = self.ft_tab_var.get()
+        if show:
+            self.tabs.tab(self.page_frame, state="normal")
+        else:
+            if self.tabs.index("current") == 1:
+                self.tabs.select(self.page_serial)
+            self.tabs.tab(self.page_frame, state="hidden")
+
+        if persist:
+            cfg = load_config()
+            cfg["show_ft"] = show
+            save_config(cfg)
+
     # ==========================================================================
     # 全局操作
     # ==========================================================================
@@ -3304,12 +3329,15 @@ class OtaSerialApp(object):
         pend_ota = tk.BooleanVar(value=self.ota_var.get())
         pend_cmd = tk.BooleanVar(value=self.cmd_var.get())
         pend_mb = tk.BooleanVar(value=self.mb_var.get())
+        pend_ft = tk.BooleanVar(value=self.ft_tab_var.get())
         make_check(disp, "显示 OTA 面板（固件发送 / SWD 复位卡片）",
                    pend_ota, bg=C_PANEL).pack(anchor="w", pady=(0, 3))
         make_check(disp, "显示命令台（顶部一排快捷命令按钮）",
                    pend_cmd, bg=C_PANEL).pack(anchor="w", pady=(0, 3))
         make_check(disp, "显示 Modbus 面板（主站一问一答，4.0 新增）",
                    pend_mb, bg=C_PANEL).pack(anchor="w")
+        make_check(disp, "显示帧测试页（拆包验证）",
+                   pend_ft, bg=C_PANEL).pack(anchor="w", pady=(3, 0))
 
         # 命令按钮编辑入口：打开独立对话框增删改按钮（3.0 新增）
         tk.Button(disp, text="编辑命令按钮…", font=(FONT_UI, 8),
@@ -3519,6 +3547,10 @@ class OtaSerialApp(object):
                 self.mb_var.set(pend_mb.get())
                 self._apply_modbus_visible(persist=False)
                 changed.append("Modbus 面板" + ("已展开" if pend_mb.get() else "已折叠"))
+            if self.ft_tab_var.get() != pend_ft.get():
+                self.ft_tab_var.set(pend_ft.get())
+                self._apply_ft_visible(persist=False)
+                changed.append("帧测试页" + ("已显示" if pend_ft.get() else "已隐藏"))
 
             self.log_rules = [dict(r) for r in pending]
             for ch in self.channels:
@@ -3528,6 +3560,7 @@ class OtaSerialApp(object):
             self.cfg["show_ota"] = pend_ota.get()
             self.cfg["show_cmd"] = pend_cmd.get()
             self.cfg["show_modbus"] = pend_mb.get()
+            self.cfg["show_ft"] = pend_ft.get()
             save_config(self.cfg)
             self._sys_line_all("--- 设置已更新：{} ---".format(
                 "、".join(changed) if changed else "颜色规则"))
@@ -4084,6 +4117,7 @@ class OtaSerialApp(object):
             "show_ota": self.ota_var.get(),
             "show_cmd": self.cmd_var.get(),
             "show_modbus": self.mb_var.get(),
+            "show_ft": self.ft_tab_var.get(),
             # Modbus 面板参数：下次打开不用重填
             "mb_slave": self.mb_slave.get(),
             "mb_addr": self.mb_addr.get(),
