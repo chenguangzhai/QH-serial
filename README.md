@@ -1,11 +1,11 @@
-# QH串口助手 4.2
+# QH串口助手 4.3
 
 一个给 STM32 开发用的**串口调试工具**，可以替代 SSCOM。用 Python + tkinter 写的，
 源码和打包好的 exe 都在仓库里，双击 `dist/QH串口助手.exe` 就能用，不用装 Python。
 
 ## 下载 exe（免安装，双击即用）
 
-- **最新版（4.2）直接下载**：[QH串口助手.exe](https://raw.githubusercontent.com/chenguangzhai/QH-serial/master/dist/QH%E4%B8%B2%E5%8F%A3%E5%8A%A9%E6%89%8B.exe)
+- **最新版（4.3）直接下载**：[QH串口助手.exe](https://raw.githubusercontent.com/chenguangzhai/QH-serial/master/dist/QH%E4%B8%B2%E5%8F%A3%E5%8A%A9%E6%89%8B.exe)
 
   Windows 64 位，约 10 MB，不用装 Python。下载后如果浏览器或杀毒软件拦截，选「保留 / 允许」即可
   （用 PyInstaller 打包，没有数字签名，会被误报，源码就在这个仓库里可自行核对）。
@@ -47,6 +47,16 @@
 > 前身叫「STM32 OTA 串口助手 2.1」。3.0 起窗口默认只显示接收区，OTA 那一栏折叠起来，
 > 但 OTA 的协议、复位、分块发送逻辑**一行没改** —— 下面讲 OTA 的各章依然有效，
 > 只是要在「设置」里勾「OTA 面板」才看得到。
+
+## 4.3 变更（相对 4.2）
+
+- **J-Link 的 SWD 复位改用 SEGGER 官方 `JLink.exe`**：Windows 上 OpenOCD 的 jlink 驱动走 libusb，
+  装了 SEGGER 自己的 USB 驱动时会报 `Error: No J-Link device found`（实测），旧版永远走 OpenOCD，
+  所以 J-Link 点「SWD 复位」必失败。现在 `ocd_iface == jlink` 且找到 `JLink.exe` 时优先用
+  `JLink.exe`（`-Device STM32F103C8 -If SWD -Speed 4000 -AutoConnect 1 -SelectEmuBySN <序列号>`
+  + `-CommanderScript`），只有没装 `JLink.exe` 才退回 OpenOCD。
+- 面板提示会写 `SWD 复位就绪 · J-Link（JLink.exe，无需 OpenOCD）`；实测 J-Link（SN `000069407552`）复位成功。
+- DAP-Link / ST-Link 的 OpenOCD 路径不变。
 
 ## 4.2 变更（相对 4.1）
 
@@ -127,7 +137,7 @@
 
 | 项 | 2.0 | 2.1 |
 |---|---|---|
-| 复位工具 | 只认 OpenOCD | OpenOCD 优先；找不到时自动改用 `JLink.exe` / `ST-LINK_CLI.exe` / `STM32_Programmer_CLI.exe` |
+| 复位工具 | 只认 OpenOCD | DAP-Link / ST-Link 用 OpenOCD；**J-Link 优先用 `JLink.exe`**（OpenOCD 的 jlink 驱动在 Windows 上常报 `No J-Link device found`，实测）；没有 `JLink.exe` 再退回 OpenOCD；ST-Link 找不到 OpenOCD 时用 `ST-LINK_CLI.exe` / `STM32_Programmer_CLI.exe` |
 | OpenOCD 查找 | EIDE、Program Files | 另支持 `openocd_path`、`OPENOCD_HOME`/`OPENOCD_SCRIPTS`、exe 同目录 `openocd\bin`、PATH、xPack |
 | 无调试器 | 仍显示「就绪」 | 明确提示「未检测到调试器」并禁用复位按钮 |
 | 默认选口 | 列表第一个（可能是蓝牙口） | 优先真正的 USB 串口，蓝牙虚拟口排到最后 |
@@ -217,6 +227,17 @@ exe 不自带 OpenOCD。除了装到 EIDE 工具链 / `C:\Program Files\OpenOCD*
 查找顺序：配置项 → 环境变量 `OPENOCD_HOME` / `OPENOCD_SCRIPTS` →
 exe 同目录的 `openocd\bin`（绿色版整包拷走）→ EIDE → PATH → xPack → Program Files。
 填好后点「刷新软件」即可重新识别，不用重启。
+
+### J-Link 用 `JLink.exe`（OpenOCD 的 jlink 驱动常找不到设备）
+
+Windows 上 OpenOCD 的 jlink 驱动走 libusb，机器装的是 SEGGER 自己的 USB 驱动时，
+它会报 `Error: No J-Link device found`。**所以 `ocd_iface == jlink` 时优先用
+SEGGER 官方 `JLink.exe`**（找不到 JLink.exe 才退回 OpenOCD）。面板提示：
+`SWD 复位就绪 · J-Link（JLink.exe，无需 OpenOCD）`。
+默认参数：`-Device STM32F103C8 -If SWD -Speed 4000 -AutoConnect 1 -SelectEmuBySN <序列号>`
++ `-CommanderScript`（`r / g / qc`）；`jlink_device` / `jlink_speed` 可改。
+2026-12-19 实测：J-Link（SN `000069407552`）经 JLink.exe 复位成功；同一台机器
+OpenOCD + `interface/jlink.cfg` 报 `No J-Link device found`。
 
 ### 没有 OpenOCD 也能复位（J-Link / ST-Link 兜底）
 

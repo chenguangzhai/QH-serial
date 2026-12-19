@@ -28,7 +28,7 @@ def _raises(fn):
 
 
 def main():
-    check("版本号 = 4.2", sa.APP_VER == "4.2", sa.APP_VER)
+    check("版本号 = 4.3", sa.APP_VER == "4.3", sa.APP_VER)
     check("标题不含 OTA", "OTA" not in sa.APP_TITLE, sa.APP_TITLE)
 
     tags = [r["tag"] for r in sa.DEFAULT_LOG_RULES]

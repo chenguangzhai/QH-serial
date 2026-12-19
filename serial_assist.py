@@ -59,7 +59,7 @@ except ImportError:
 # ==============================================================================
 
 APP_TITLE = "QH串口助手"
-APP_VER = "4.2"
+APP_VER = "4.3"
 
 # 接收区可选的文本编码（HEX 是单独模式，不走解码器）
 # UTF-16 带 BOM 自动识别；UTF-16LE/BE 用于没有 BOM 的裸流。
@@ -1447,11 +1447,15 @@ class SerialChannel(object):
         # 没有 OpenOCD 时 J-Link / ST-Link 用官方 CLI 兜底。
         self.rst_backend = None
         if not self.no_debugger:
-            if bool(self.app.ocd_exe) and self.ocd_iface_ok:
-                self.rst_backend = "openocd"
-            elif self.ocd_iface == "jlink" and getattr(
+            # J-Link 优先用 SEGGER 官方 JLink.exe：Windows 上 OpenOCD 的 jlink
+            # 驱动走 libusb，机器装了 SEGGER 自己的 USB 驱动时 OpenOCD 会报
+            # "Error: No J-Link device found"（2026-12-19 实测）。JLink.exe 走
+            # 官方驱动，直接用就行；只有没装 JLink.exe 才退回 OpenOCD。
+            if self.ocd_iface == "jlink" and getattr(
                     self.app, "jlink_exe", None):
                 self.rst_backend = "jlink"
+            elif bool(self.app.ocd_exe) and self.ocd_iface_ok:
+                self.rst_backend = "openocd"
             elif self.ocd_iface == "stlink" and (
                     getattr(self.app, "stlink_cli", None)
                     or getattr(self.app, "cubeprog_exe", None)):
